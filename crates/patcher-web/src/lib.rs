@@ -39,12 +39,13 @@ use web_sys::{
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct Build {
-   apks:      Vec<Vec<u8>>,
-   libraries: Vec<Library>,
-   plugins:   BTreeMap<String, String>,
-   scripts:   Vec<(String, String)>,
-   frida:     Option<Frida>,
-   prepared:  Option<Prepared>,
+   name_fonts: BTreeMap<String, Vec<u8>>,
+   apks:       Vec<Vec<u8>>,
+   libraries:  Vec<Library>,
+   plugins:    BTreeMap<String, String>,
+   scripts:    Vec<(String, String)>,
+   frida:      Option<Frida>,
+   prepared:   Option<Prepared>,
 }
 
 #[wasm_bindgen]
@@ -67,6 +68,11 @@ impl Build {
    pub fn add_library(&mut self, name: String, bytes: Vec<u8>) -> Result<(), JsError> {
       self.libraries.push(Library::new(name, bytes)?);
       Ok(())
+   }
+
+   #[wasm_bindgen(js_name = addNameFont)]
+   pub fn add_name_font(&mut self, name: String, bytes: Vec<u8>) {
+      self.name_fonts.insert(name, bytes);
    }
 
    #[wasm_bindgen(js_name = addPlugin)]
@@ -115,6 +121,7 @@ impl Build {
          frida: self.frida.take(),
       };
       let prepared = self.prepared.insert(payload.prepare()?);
+      prepared.set_name_fonts(std::mem::take(&mut self.name_fonts))?;
       let mut log = |line: &str| {
          let _ = log.call1(&JsValue::NULL, &JsValue::from_str(line));
       };

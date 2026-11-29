@@ -377,12 +377,11 @@ pub fn ui_object<'js>(ctx: &Ctx<'js>, plugin: &str, tree: bool) -> rquickjs::Res
    #[cfg(target_os = "android")]
    {
       let owner = plugin.to_owned();
-      ui.set(
-         "useSystemFont",
-         Function::new(ctx.clone(), move || {
-            patches::set_system_font(owner.clone(), true);
-         })?,
-      )?;
+      let system_font = Function::new(ctx.clone(), move || {
+         patches::set_system_font(owner.clone(), true);
+      })?;
+      ui.set("useSystemFont", system_font.clone())?;
+      ui.set("useDefaultSystemFont", system_font)?;
    }
    let owner = plugin.to_owned();
    ui.set(

@@ -1589,6 +1589,8 @@ declare namespace Phoenix {
     disableHaptics?(): Remover;
     /// Uses Android's system sans-serif for text, inputs and rich-text runs until plugin unload.
     useSystemFont?(): void;
+    /// Applies the Android system face to default text while preserving explicit custom font families.
+    useDefaultSystemFont?(): void;
     /// Copies `text` to the device clipboard.
     copy(text: string): void;
     /// A short message at the bottom of the screen, in a banner at the top on iOS, or in a banner

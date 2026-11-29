@@ -45,8 +45,9 @@ use patcher::{
    Runtime,
 };
 
-const USAGE: &str = "usage: patcher --out <dir or file.apk> [--merge [--package <name>] [--label \
-                     <name>]] [--loader <libphoenix.so> [--lib [<name>=]<extra.so>]... [--plugin \
+const USAGE: &str = "usage: patcher --out <dir or file.apk> [--merge [--name-font \
+                     <name-style-font-file.ttf>]... [--package <name>] [--label <name>]] \
+                     [--loader <libphoenix.so> [--lib [<name>=]<extra.so>]... [--plugin \
                      <name.js>]...] [--frida <gadget.so[.gz]> --frida-bootstrap <bootstrap.js> \
                      [--frida-script <x.js>]...] <split.apk>...\n       patcher --swap --loader \
                      <libphoenix.so> --out <file.apk> <patched.apk>";
@@ -61,6 +62,7 @@ struct Args {
    loader:    Option<PathBuf>,
    libraries: Vec<PathBuf>,
    plugins:   Vec<PathBuf>,
+   fonts:     Vec<PathBuf>,
    gadget:    Option<PathBuf>,
    bootstrap: Option<PathBuf>,
    scripts:   Vec<PathBuf>,
@@ -81,6 +83,7 @@ impl Args {
             Some("--label") => parsed.label = Some(text(value()?)?),
             Some("--loader") => parsed.loader = Some(value()?),
             Some("--lib") => parsed.libraries.push(value()?),
+            Some("--name-font") => parsed.fonts.push(value()?),
             Some("--plugin") => parsed.plugins.push(value()?),
             Some("--frida") => parsed.gadget = Some(value()?),
             Some("--frida-bootstrap") => parsed.bootstrap = Some(value()?),
@@ -93,6 +96,10 @@ impl Args {
       ensure!(
          parsed.merge || (parsed.package.is_none() && parsed.label.is_none()),
          "--package and --label need --merge"
+      );
+      ensure!(
+         parsed.fonts.is_empty() || parsed.merge,
+         "--name-font needs --merge"
       );
       ensure!(
          !parsed.swap || (parsed.loader.is_some() && parsed.apks.len() == 1 && !parsed.merge),
@@ -183,10 +190,22 @@ fn main() -> misstep::Result<()> {
       println!("wrote {}", out.display());
       return Ok(());
    }
-   let prepared = args.payload()?.prepare()?;
+   let mut prepared = args.payload()?.prepare()?;
    let mut log = |line: &str| println!("{line}");
 
    if args.merge {
+      let mut name_fonts = BTreeMap::new();
+      for path in &args.fonts {
+         let name = file_name(path)?;
+         let family = name
+            .strip_suffix(".ttf")
+            .context("--name-font needs a .ttf file")?;
+         ensure!(
+            name_fonts.insert(family.to_owned(), read(path)?).is_none(),
+            "duplicate name font: {family}"
+         );
+      }
+      prepared.set_name_fonts(name_fonts)?;
       let package = match &args.package {
          Some(name) => name.parse::<PackageName>()?,
          None => PackageName::default(),
