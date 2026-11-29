@@ -1,0 +1,16 @@
+{
+  "arm64": {
+    "bytes": 4198496,
+    "sha256": "aa2e349b96c9e6e1a6b763e0178e7c003499a22a9d291fca8e60e2bbb329cc9b",
+    "parts": [
+      "files/7b6856d/arm64.so.gz"
+    ]
+  },
+  "armv7": {
+    "bytes": 3286248,
+    "sha256": "a12ad862af4dade66c69feab89ca310032c750b6c4f7b48687f36b79c0f5648f",
+    "parts": [
+      "files/7b6856d/armv7.so.gz"
+    ]
+  }
+}
