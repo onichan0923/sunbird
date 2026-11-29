@@ -139,6 +139,7 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
         final Rect bounds = new Rect();
         float scale = 1f;
         float offset = 0f;
+        int marginDelta;
         UploadInset(ViewGroup host) { this.host = host; }
 
         void position(int tagKey) {
@@ -165,7 +166,10 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
             int inset = Math.round(10 * host.getResources().getDisplayMetrics().density);
             int left = bubble.getPaddingLeft() + inset;
             int right = bubble.getWidth() - bubble.getPaddingRight() - inset;
-            if (right <= left || bounds.isEmpty()) return;
+            if (right <= left || bounds.isEmpty()) {
+                adjustBottomMargin(0);
+                return;
+            }
             if (host.getScaleX() != scale || host.getScaleY() != scale || host.getTranslationX() != offset) return;
             float next = Math.min(1f, (right - left) / (float) bounds.width());
             float start = host.getLeft() + host.getPivotX() + (bounds.left - host.getPivotX()) * next;
@@ -173,9 +177,37 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
             float shift = target - start;
             if (scale != next) { host.setScaleX(next); host.setScaleY(next); scale = next; }
             if (offset != shift) { host.setTranslationX(shift); offset = shift; }
+            // Scaling changes the painted bounds, but LinearLayout still reserves the
+            // unscaled height. Reclaim only the unused tail of the last attachment.
+            boolean last = true;
+            for (int i = bubble.indexOfChild(host) + 1; i < bubble.getChildCount(); i++) {
+                View sibling = bubble.getChildAt(i);
+                if (sibling.getVisibility() != View.GONE && sibling.getHeight() > 0) { last = false; break; }
+            }
+            float bottom = host.getPivotY() + (bounds.bottom - host.getPivotY()) * next;
+            adjustBottomMargin(last ? Math.min(0, Math.round(bottom) - host.getHeight()) : 0);
+        }
+
+        private ViewGroup.MarginLayoutParams marginParams;
+        private int originalMargin;
+
+        void adjustBottomMargin(int delta) {
+            ViewGroup.LayoutParams params = host.getLayoutParams();
+            if (!(params instanceof ViewGroup.MarginLayoutParams)) { marginParams = null; marginDelta = 0; return; }
+            ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) params;
+            if (margins != marginParams || margins.bottomMargin != originalMargin + marginDelta) {
+                marginParams = margins;
+                originalMargin = margins.bottomMargin;
+                marginDelta = 0;
+            }
+            if (marginDelta == delta) return;
+            margins.bottomMargin = originalMargin + delta;
+            marginDelta = delta;
+            host.setLayoutParams(margins);
         }
 
         void restore() {
+            adjustBottomMargin(0);
             if (host.getScaleX() == scale) host.setScaleX(1f);
             if (host.getScaleY() == scale) host.setScaleY(1f);
             if (host.getTranslationX() == offset) host.setTranslationX(0f);

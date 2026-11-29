@@ -1,5 +1,5 @@
-// @description Use the Android system font for default text and keep custom typefaces.
-// @version 0.4.0
+// @description Use the Android system font for default text and preserve the original name styles.
+// @version 0.4.1
 // @author onichan0923
 // @enabled false
 

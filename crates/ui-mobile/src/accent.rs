@@ -297,6 +297,26 @@ fn stop_colors(value: &Value) -> Option<&Vec<Value>> {
    }
 }
 
+pub(crate) fn gradient_ends(value: &Value) -> Option<[u32; 2]> {
+   let colors = record_field(value, crate::prop!("colors")).unwrap_or(value);
+   match colors {
+      Value::Arr(items) => {
+         let mut stops = items.iter().filter_map(argb).filter(|c| c >> 24 != 0);
+         let first = stops.next()?;
+         Some([first, stops.next_back().unwrap_or(first)])
+      },
+      Value::Words(items) => {
+         let mut stops = items
+            .iter()
+            .map(|c| c.cast_unsigned())
+            .filter(|c| c >> 24 != 0);
+         let first = stops.next()?;
+         Some([first, stops.next_back().unwrap_or(first)])
+      },
+      _ => None,
+   }
+}
+
 fn text_runs(prop: Prop) -> bool {
    prop == crate::prop!("spans") || prop == crate::prop!("valueSpans")
 }

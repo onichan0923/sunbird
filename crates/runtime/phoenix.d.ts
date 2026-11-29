@@ -1498,6 +1498,7 @@ declare namespace Phoenix {
       pressable: boolean;
       horizontal: boolean;
       gradient: boolean;
+      gradientColors?: [number, number];
     }> | null;
     /// The live root Phoenix node id (`Op::Root`), or `null` if not yet seen.
     root(): number | null;

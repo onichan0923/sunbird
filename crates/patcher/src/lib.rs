@@ -218,11 +218,29 @@ impl fmt::Display for PackageName {
 /// A [`Payload`] ready to add: the loader loads the gadget when both ride
 /// along, and the plugins are serialized once. Output borrows its libraries.
 pub struct Prepared {
-   needed:    Option<&'static str>,
-   libraries: Vec<Library>,
-   bundle:    Option<Vec<u8>>,
-   plugins:   Option<Vec<String>>,
-   frida:     Option<Frida>,
+   name_fonts: BTreeMap<String, Vec<u8>>,
+   needed:     Option<&'static str>,
+   libraries:  Vec<Library>,
+   bundle:     Option<Vec<u8>>,
+   plugins:    Option<Vec<String>>,
+   frida:      Option<Frida>,
+}
+
+impl Prepared {
+   /// Stock Android name-style faces for installs without Play Asset Delivery.
+   /// Only missing font assets are copied into the merged base.
+   pub fn set_name_fonts(&mut self, fonts: BTreeMap<String, Vec<u8>>) -> Result<(), Error> {
+      for (name, bytes) in &fonts {
+         if name.is_empty()
+            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || !(bytes.starts_with(b"\0\x01\0\0") || bytes.starts_with(b"OTTO"))
+         {
+            return Err(Error::Input(format!("invalid name font: {name}")));
+         }
+      }
+      self.name_fonts = fonts;
+      Ok(())
+   }
 }
 
 impl Payload {
@@ -234,6 +252,7 @@ impl Payload {
       }) = runtime
       else {
          return Ok(Prepared {
+            name_fonts: BTreeMap::new(),
             needed: frida.as_ref().map(|_| frida::GADGET),
             libraries: Vec::new(),
             bundle: None,
@@ -252,6 +271,7 @@ impl Payload {
       let bundle = serde_json::to_vec(&plugins)
          .map_err(|source| Error::Input(format!("plugin bundle: {source}")))?;
       Ok(Prepared {
+         name_fonts: BTreeMap::new(),
          needed: Some(LOADER),
          libraries,
          bundle: Some(bundle),
@@ -606,6 +626,13 @@ pub fn merge<'a>(
    log(&format!(
       "resources: added {added} file(s) from config splits"
    ));
+
+   for (name, bytes) in &prepared.name_fonts {
+      let path = format!("assets/fonts/{name}.ttf");
+      if names.insert(path.clone()) {
+         out.push(Entry::stored(path, bytes.as_slice())?);
+      }
+   }
 
    log("signing");
    signed(out)

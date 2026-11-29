@@ -377,6 +377,9 @@ pub fn add_view_queries<'js>(ctx: &Ctx<'js>, ui: &Object<'js>) -> rquickjs::Resu
             let [background, bg] = surface.background_colors();
             obj.set("background", background.map(f64::from))?;
             obj.set("bg", bg.map(f64::from))?;
+            if let Some(colors) = surface.gradient_colors() {
+               obj.set("gradientColors", colors.map(f64::from).to_vec())?;
+            }
             obj.set("gradient", surface.gradient())?;
             Ok(obj.into_value())
          },

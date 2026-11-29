@@ -46,6 +46,8 @@ pub struct Surface {
    pub pressable:          bool,
    pub horizontal:         bool,
    gradients:              u8,
+   // First and last visible stops of the original background paint.
+   gradient_ends:          [Option<[u32; 2]>; 2],
    radii:                  [Option<f64>; 3],
    fills:                  [Option<u32>; 3],
    pub padding:            Option<[f32; 4]>,
@@ -184,6 +186,9 @@ impl Surface {
                      Value::Words(items) => !items.is_empty(),
                      _ => true,
                   };
+                  if index < self.gradient_ends.len() {
+                     self.gradient_ends[index] = crate::accent::gradient_ends(value);
+                  }
                   if present {
                      self.gradients |= 1 << index;
                   } else {
@@ -193,6 +198,11 @@ impl Surface {
             },
          }
       }
+   }
+
+   #[must_use]
+   pub fn gradient_colors(&self) -> Option<[u32; 2]> {
+      self.gradient_ends.iter().copied().flatten().next()
    }
 
    #[must_use]
@@ -673,6 +683,10 @@ mod tests {
          ])],
          false,
       );
+      assert_eq!(
+         mirror.surface(27).unwrap().gradient_colors(),
+         Some([u32::MAX; 2])
+      );
       mirror.apply(
          &[Op::Update {
             id:    27,
@@ -683,6 +697,7 @@ mod tests {
       let surface = mirror.surface(27).unwrap();
       assert_eq!(surface.fill(), Some(u32::MAX));
       assert!(surface.gradient() && surface.opaque);
+      assert_eq!(surface.gradient_colors(), None);
       assert_eq!(surface.height, Some(0.5));
       assert_eq!(surface.top_corners(), [18.0, 20.0]);
       assert!(mirror.props(27).is_none());
