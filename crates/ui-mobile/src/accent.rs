@@ -115,12 +115,43 @@ fn uses_system_font(mirror: &Mirror, mut id: i32, roots: &HashMap<i32, HashSet<S
    false
 }
 
-fn plain_family(v: &Value) -> bool {
-   let name = v.as_str().unwrap_or_default().to_ascii_lowercase();
-   !(name.contains("mono")
-      || name.contains("emoji")
-      || name.contains("icon")
-      || name.contains("glyph"))
+pub(crate) fn default_family(value: &Value) -> bool {
+   if *value == Value::Null {
+      return true;
+   }
+   let Some(name) = value.as_str() else {
+      return false;
+   };
+   if name.trim().is_empty() {
+      return true;
+   }
+   // The client also spells its UI face as a weighted gg sans / Noto Sans
+   // fallback list. A custom first choice must survive even with gg sans last.
+   name.split(',').enumerate().all(|(index, family)| {
+      let part = family.trim();
+      if ["gg sans", "ggsans", "sans-serif"]
+         .iter()
+         .any(|f| part.eq_ignore_ascii_case(f))
+      {
+         return true;
+      }
+      let (base, weight) = part.split_once('-').unwrap_or(("", ""));
+      (base.eq_ignore_ascii_case("ggsans") || (index > 0 && base.eq_ignore_ascii_case("NotoSans")))
+         && [
+            "Normal",
+            "Medium",
+            "Semibold",
+            "Bold",
+            "ExtraBold",
+            "NormalItalic",
+            "MediumItalic",
+            "SemiboldItalic",
+            "BoldItalic",
+            "ExtraBoldItalic",
+         ]
+         .iter()
+         .any(|w| weight.eq_ignore_ascii_case(w))
+   })
 }
 
 fn scalar(prop: Prop) -> bool {
@@ -220,7 +251,7 @@ fn text_run(span: &Value) -> bool {
          record_field(span, crate::prop!("image")),
          Some(Value::Obj(_) | Value::Map(_))
       )
-      && record_field(span, crate::prop!("font")).is_none_or(plain_family)
+      && record_field(span, crate::prop!("font")).is_none_or(default_family)
 }
 
 fn link_color(span: &Value) -> Option<u32> {
@@ -367,7 +398,7 @@ fn replacement(
             .surface(id)
             .is_some_and(|s| s.link_ink || s.role == Some("link"))
          && !protected(mirror, id);
-      return (plain_family(v) && (link || system_font)).then(|| Value::Str("sans-serif".into()));
+      return (default_family(v) && (link || system_font)).then(|| Value::Str("sans-serif".into()));
    }
    if text_runs(prop) {
       let Value::Arr(spans) = v else { return None };
@@ -386,7 +417,10 @@ fn replacement(
          .any(|k| record_field(span, *k).is_some());
          let font = ((system_font && styled)
             || (pal.is_some_and(|p| p.system_links) && link.is_some()))
-            && text_run(span);
+            && text_run(span)
+            && (record_field(span, crate::prop!("font"))
+               .is_some_and(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+               || !mirror.surface(id).is_some_and(|s| s.custom_font));
          let color = link.zip(pal);
          if color.is_none() && !font {
             continue;
@@ -496,6 +530,11 @@ impl Accents {
          if default_family {
             props.push((Prop::FONT_FAMILY, Value::Null));
          }
+         let font = global_font || uses_system_font(mirror, *id, &self.font_roots);
+         let family_changed = !default_family
+            && (font || palette.is_some_and(|p| p.system_links))
+            && crate::get_prop(props, Prop::FONT_FAMILY).is_some()
+            && self.originals.contains_key(id);
          for (prop, value) in &mut *props {
             if *prop == canvas::EDITS {
                changed |= self.expand_draw_edits(mirror, palette, *id, prop, value);
@@ -514,7 +553,6 @@ impl Accents {
                self.remove(*id, *prop);
                continue;
             }
-            let font = global_font || uses_system_font(mirror, *id, &self.font_roots);
             let mapped = replacement(mirror, *id, *prop, value, palette, font);
             let item = Paint {
                key:         *prop,
@@ -522,16 +560,14 @@ impl Accents {
                applied:     mapped.is_some(),
                scoped_font: text_runs(*prop) && font,
             };
-            let stored = self.originals.entry(*id).or_default();
-            if let Some(old) = stored.iter_mut().find(|old| old.key == *prop) {
-               *old = item;
-            } else {
-               stored.push(item);
-            }
+            self.save(*id, item);
             if let Some(mapped) = mapped {
                *value = mapped;
                changed = true;
             }
+         }
+         if family_changed && let Some(saved) = self.originals.get_mut(id) {
+            changed |= refresh_inherited_runs(saved, props, mirror, *id, palette, font);
          }
          if default_family && props.last().is_some_and(|(_, v)| *v == Value::Null) {
             props.pop();
@@ -595,6 +631,15 @@ impl Accents {
       paint.applied
    }
 
+   fn save(&mut self, id: i32, item: Paint) {
+      let stored = self.originals.entry(id).or_default();
+      if let Some(old) = stored.iter_mut().find(|old| old.key == item.key) {
+         *old = item;
+      } else {
+         stored.push(item);
+      }
+   }
+
    fn remove(&mut self, id: i32, key: Prop) {
       if let Some(props) = self.originals.get_mut(&id) {
          props.retain(|p| p.key != key);
@@ -623,6 +668,29 @@ impl Accents {
       ops.extend(self.animated.refresh(mirror, palette));
       ops
    }
+}
+
+// A family-only update also changes which inline runs inherit the face.
+fn refresh_inherited_runs(
+   saved: &mut [Paint],
+   props: &mut crate::Props,
+   mirror: &Mirror,
+   id: i32,
+   palette: Option<Palette>,
+   font: bool,
+) -> bool {
+   let before = props.len();
+   for run in saved.iter_mut().filter(|p| text_runs(p.key)) {
+      if crate::get_prop(props, run.key).is_some() {
+         continue;
+      }
+      let mapped = replacement(mirror, id, run.key, &run.source, palette, font);
+      if mapped.is_some() || run.applied {
+         run.applied = mapped.is_some();
+         props.push((run.key, mapped.unwrap_or_else(|| run.source.clone())));
+      }
+   }
+   before != props.len()
 }
 
 fn repaint(
@@ -950,6 +1018,60 @@ mod tests {
          a.set(if font_first { "theme" } else { "font" }, None);
          assert_eq!(get(&a.refresh(&m), 7, runs), Some(&raw));
       }
+   }
+
+   #[test]
+   fn custom_typefaces_survive_inline_styles_and_partial_updates() {
+      let (mut m, mut a) = (Mirror::default(), Accents::default());
+      a.enable_system_font("font");
+      let face = |s: &str| Value::Str(s.into());
+      let family = Prop::FONT_FAMILY;
+      let spans = crate::prop!("spans");
+      let run_font = crate::prop!("font");
+      let custom = face("Profile Script");
+      let inherited = Value::Map(vec![("weight".into(), Value::I32(700))]);
+      let explicit = Value::Obj(vec![(run_font.key(), custom.clone())]);
+      let raw = Value::Arr(vec![inherited, explicit.clone()]);
+      let ops = send(&mut m, &mut a, vec![create(1, ViewKind::Text, vec![
+         (spans, raw.clone()),
+         (family, custom.clone()),
+      ])]);
+      assert_eq!(get(&ops, 1, family), Some(&custom));
+      assert_eq!(get(&ops, 1, spans), Some(&raw));
+      let update = |v| {
+         vec![Op::Update {
+            id:    1,
+            props: vec![(family, v)],
+         }]
+      };
+      let ops = send(&mut m, &mut a, update(face("gg sans")));
+      let Some(Value::Arr(runs)) = get(&ops, 1, spans) else {
+         panic!()
+      };
+      assert_eq!(record_field(&runs[0], run_font), Some(&face("sans-serif")));
+      assert_eq!(runs[1], explicit);
+      let mut ops = update(custom);
+      m.apply(&ops, false);
+      assert!(a.rewrite(&mut ops, &m));
+      assert_eq!(get(&ops, 1, spans), Some(&raw));
+      for f in [
+         "serif",
+         "monospace",
+         "ggsans-personal",
+         "ABCGintoDiscordNord",
+         "Noto Serif JP",
+      ] {
+         assert!(!default_family(&face(f)));
+      }
+      assert!(default_family(&face("ggsans-Bold, NotoSans-Bold")));
+      for f in [
+         "Sakura",
+         "Modern-Medium, ggsans-Normal, NotoSans-Normal",
+         "NotoSans-Medium",
+      ] {
+         assert!(!default_family(&face(f)));
+      }
+      assert!(!default_family(&Value::I32(42)));
    }
 
    #[test]

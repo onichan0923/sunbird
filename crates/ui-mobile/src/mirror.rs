@@ -34,21 +34,22 @@ const GRADIENTS: [Prop; 5] = [
 )]
 #[derive(Clone, Debug, Default)]
 pub struct Surface {
-   pub kind:       &'static str,
-   pub role:       Option<&'static str>,
-   pub selected:   Option<bool>,
-   pub disabled:   bool,
-   pub link_ink:   bool,
-   pub height:     Option<f64>,
-   pub opaque:     bool,
-   pub backplate:  bool,
-   pub pressable:  bool,
-   pub horizontal: bool,
-   gradients:      u8,
-   radii:          [Option<f64>; 3],
-   fills:          [Option<u32>; 3],
-   pub padding:    Option<[f32; 4]>,
-   pub margin:     Option<[f32; 4]>,
+   pub kind:               &'static str,
+   pub role:               Option<&'static str>,
+   pub selected:           Option<bool>,
+   pub disabled:           bool,
+   pub link_ink:           bool,
+   pub(crate) custom_font: bool,
+   pub height:             Option<f64>,
+   pub opaque:             bool,
+   pub backplate:          bool,
+   pub pressable:          bool,
+   pub horizontal:         bool,
+   gradients:              u8,
+   radii:                  [Option<f64>; 3],
+   fills:                  [Option<u32>; 3],
+   pub padding:            Option<[f32; 4]>,
+   pub margin:             Option<[f32; 4]>,
 }
 
 fn control_role(value: &Value) -> Option<&'static str> {
@@ -115,6 +116,7 @@ impl Surface {
             p if p == crate::prop!("accessibilityDisabled") => {
                self.disabled = *value == Value::Bool(true);
             },
+            Prop::FONT_FAMILY => self.custom_font = !crate::accent::default_family(value),
             Prop::COLOR => self.link_ink = crate::accent::link_ink(value),
             key if key == crate::prop!("blur") => {
                self.fills[0] = crate::accent::blur_fallback(value);

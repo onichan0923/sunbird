@@ -24,6 +24,7 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
     private final View root;
     private final int tagKey;
     private final IdentityHashMap<ViewGroup, Surface> live = new IdentityHashMap<>();
+    private final IdentityHashMap<ViewGroup, UploadInset> uploads = new IdentityHashMap<>();
     private boolean dirty = true;
 
     ControlSurfaces(View root) {
@@ -53,6 +54,14 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
     private void reconcile() {
         IdentityHashMap<ViewGroup, String> marks = new IdentityHashMap<>();
         collect(root, marks);
+        Iterator<Map.Entry<ViewGroup, UploadInset>> media = uploads.entrySet().iterator();
+        while (media.hasNext()) {
+            Map.Entry<ViewGroup, UploadInset> entry = media.next();
+            if (!"upload".equals(marks.get(entry.getKey()))) {
+                entry.getValue().restore();
+                media.remove();
+            }
+        }
         Iterator<Map.Entry<ViewGroup, Surface>> it = live.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<ViewGroup, Surface> entry = it.next();
@@ -67,6 +76,12 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
             String spec = mark.getValue();
             if (spec.equals("seam") || spec.equals("seam-actions")) continue;
             ViewGroup host = mark.getKey();
+            if (spec.equals("upload")) {
+                UploadInset inset = uploads.get(host);
+                if (inset == null) uploads.put(host, inset = new UploadInset(host));
+                inset.position(tagKey);
+                continue;
+            }
             Surface surface = live.get(host);
             if (surface == null) {
                 String[] f = spec.split("/");
@@ -114,6 +129,57 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
         }
         for (Surface surface : live.values()) surface.owner.getOverlay().remove(surface);
         live.clear();
+        for (UploadInset inset : uploads.values()) inset.restore();
+        uploads.clear();
+    }
+
+    /** Present the stock preview as one unit; Android also maps touches through this transform. */
+    private static final class UploadInset {
+        final ViewGroup host;
+        final Rect bounds = new Rect();
+        float scale = 1f;
+        float offset = 0f;
+        UploadInset(ViewGroup host) { this.host = host; }
+
+        void position(int tagKey) {
+            if (!(host.getParent() instanceof ViewGroup)) return;
+            ViewGroup bubble = (ViewGroup) host.getParent();
+            // Wrappers can fill the column around a much narrower portrait. The first
+            // branching frame owns the stock mosaic, including its gutters and overlays.
+            View content = host;
+            while (content instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) content;
+                View only = null;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    View child = group.getChildAt(i);
+                    if (child.getVisibility() == View.GONE || child.getWidth() == 0 ||
+                        "sunbird.m3e/upload".equals(child.getTag(tagKey))) continue;
+                    if (only != null) { only = null; break; }
+                    only = child;
+                }
+                if (only == null) break;
+                content = only;
+            }
+            bounds.set(0, 0, content.getWidth(), content.getHeight());
+            if (content != host) host.offsetDescendantRectToMyCoords(content, bounds);
+            int inset = Math.round(10 * host.getResources().getDisplayMetrics().density);
+            int left = bubble.getPaddingLeft() + inset;
+            int right = bubble.getWidth() - bubble.getPaddingRight() - inset;
+            if (right <= left || bounds.isEmpty()) return;
+            if (host.getScaleX() != scale || host.getScaleY() != scale || host.getTranslationX() != offset) return;
+            float next = Math.min(1f, (right - left) / (float) bounds.width());
+            float start = host.getLeft() + host.getPivotX() + (bounds.left - host.getPivotX()) * next;
+            float target = Math.max(left, Math.min(host.getLeft() + bounds.left, right - bounds.width() * next));
+            float shift = target - start;
+            if (scale != next) { host.setScaleX(next); host.setScaleY(next); scale = next; }
+            if (offset != shift) { host.setTranslationX(shift); offset = shift; }
+        }
+
+        void restore() {
+            if (host.getScaleX() == scale) host.setScaleX(1f);
+            if (host.getScaleY() == scale) host.setScaleY(1f);
+            if (host.getTranslationX() == offset) host.setTranslationX(0f);
+        }
     }
 
     private abstract static class Surface extends Drawable {

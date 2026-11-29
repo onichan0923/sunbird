@@ -145,10 +145,9 @@ pub fn node_created(engine: &Engine, watcher_ids: &[u64], info: &NodeInfo) {
 
 fn add_palette_hook<'js>(ctx: &Ctx<'js>, plugin: &str, ui: &Object<'js>) -> rquickjs::Result<()> {
    let owner = plugin.to_owned();
-   ui.set(
-      "useSystemFont",
-      Function::new(ctx.clone(), move || patches::enable_system_font(&owner))?,
-   )?;
+   let system_font = Function::new(ctx.clone(), move || patches::enable_system_font(&owner))?;
+   ui.set("useSystemFont", system_font.clone())?;
+   ui.set("useDefaultSystemFont", system_font)?;
    let owner = plugin.to_owned();
    ui.set(
       "useSystemFontIn",
@@ -176,6 +175,8 @@ fn add_palette_hook<'js>(ctx: &Ctx<'js>, plugin: &str, ui: &Object<'js>) -> rqui
 pub fn add_view_hooks<'js>(ctx: &Ctx<'js>, plugin: &str, ui: &Object<'js>) -> rquickjs::Result<()> {
    #[cfg(target_os = "android")]
    ui.set("androidControlSurfaces", true)?;
+   #[cfg(target_os = "android")]
+   ui.set("androidUploadInsets", true)?;
    add_palette_hook(ctx, plugin, ui)?;
    let owner = plugin.to_owned();
    ui.set(

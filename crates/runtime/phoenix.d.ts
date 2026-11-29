@@ -1360,6 +1360,8 @@ declare namespace Phoenix {
   interface Ui {
     /// Android window renderer for M3E action backgrounds and channel list corners.
     readonly androidControlSurfaces?: boolean;
+    /// The Android renderer can inset a tagged chat upload after layout.
+    readonly androidUploadInsets?: boolean;
     /// In the chat header, left of search.
     addHeaderButton(options: ButtonOptions): ButtonRemover;
     /// In the message box, left of the emoji button.
@@ -1471,6 +1473,8 @@ declare namespace Phoenix {
     /// Use Android's system sans-serif for text, input and rich runs until plugin unload.
     /// Works independently of the color palette.
     useSystemFont?(): void;
+    /// Use the Android system face for default UI text, preserving custom families.
+    useDefaultSystemFont?(): void;
     /// Use the platform sans-serif for text and rich runs under this mounted node.
     useSystemFontIn?(id: number): void;
     /// Original host surface facts, available without debug capture.
