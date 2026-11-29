@@ -1,4 +1,5 @@
-import init,{Build} from './vendor/patcher_web.js';
+import init,{Build} from './vendor/patcher_web.js?v=0.11.18';
+import {addNameFonts} from './name-fonts.js?v=0.4.1';
 
 const tracker='https://tracker.vendetta.rocks/tracker/download/';
 const proxy='https://phoenix-apk-proxy.mantikafasi.workers.dev/tracker/download/';
@@ -60,7 +61,7 @@ async function input(build,r){
 onmessage=async({data:r})=>{
   let build;
   try{
-    const specs=await (await get('./loaders.json?v=0.11.17')).json();
+    const specs=await (await get('./loaders.json?v=0.11.18')).json();
     await init({module_or_path:await unpack(specs.wasm)});
     build=new Build();
     await input(build,r);
@@ -68,7 +69,7 @@ onmessage=async({data:r})=>{
     build.addLibrary('libplm.so',await unpack(specs[r.abi]));
     build.addLibrary('libshadowhook_nothing.so',new Uint8Array(await (await get('./vendor/shadow-'+r.abi+'.so')).arrayBuffer()));
     if(r.theme || r.recover){
-      const source=await (await get('./m3e-theme.js?v=0.11.17')).text();
+      const source=await (await get('./m3e-theme.js?v=0.11.18')).text();
       // The runtime reads this line from the APK before looking up installed
       // JS. The token belongs to this APK so reopening it respects later choices.
       const pause=r.recover?'// @pause-once '+crypto.randomUUID().replaceAll('-','')+'\n':'';
@@ -76,7 +77,10 @@ onmessage=async({data:r})=>{
     }
     const used=new Set(r.theme||r.recover?['m3e-theme']:[]);
     if(r.systemFont){
-      build.addPlugin('system-font',await (await get('./system-font.js?v=0.4.0')).text());
+      report('讀取 Discord 原版的 12 款名稱字體…');
+      try { await addNameFonts(build,[proxy+'356200/base',tracker+'356200/base'],r.fontApk); }
+      catch(error){throw new SplitError(error.message);}
+      build.addPlugin('system-font',await (await get('./system-font.js?v=0.4.1')).text());
       used.add('system-font');
     }
     for(const name of r.official ?? []){

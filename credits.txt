@@ -1,8 +1,9 @@
 Sunbird Android 系統外觀測試版
-Android 執行檔原始碼  https://github.com/onichan0923/sunbird/commit/7b6856d110bc271e5aba823412657815a6b53974
-M3E 主題  https://github.com/onichan0923/sunbird/tree/8d8fee55a7eb87604570de8483cab18ff22d58a5/plugins/m3e-theme
-系統字體  https://github.com/onichan0923/sunbird/tree/7b6856d110bc271e5aba823412657815a6b53974/plugins/system-font
+Android 執行檔原始碼  https://github.com/onichan0923/sunbird/commit/5a1ce91bb00d1f63821de1a18547dbf6f7cc702b
+M3E 主題  https://github.com/onichan0923/sunbird/tree/631e147ef787d93c971172c82d827ba9659baa0a/plugins/m3e-theme
+系統字體  https://github.com/onichan0923/sunbird/tree/5a1ce91bb00d1f63821de1a18547dbf6f7cc702b/plugins/system-font
 Sunbird 修補器  https://github.com/sunbird-tools/sunbird
-WebAssembly 修補器和 JS 載入器取自 assets.sunbird.tools，固定於 2026.11.26.2140-47990f4 發佈版本。原項目以 MIT 授權發佈。
+WebAssembly 修補器、JS 載入器與 Android 執行檔由同一版本的分支原始碼建置。原項目以 MIT 授權發佈。
 下載來源、驗證雜湊與合併流程參考 https://github.com/sunbird-tools/site/tree/3c7bd1412d6f27a3363614f2407f249b010281e9 ，授權見 UPSTREAM-LICENSE。
 原版插件原始碼（含 Tap Tap）  https://github.com/sunbird-tools/sunbird/tree/8559cbeeea56a430605217b065a7f020ff72fe4b/plugins
+名稱字體檔取自 Discord Android 356200 原版 APK。瀏覽器讀取並驗證字體區段後加入使用者的 APK。

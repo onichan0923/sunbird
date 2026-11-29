@@ -1,5 +1,5 @@
 // @description Material 3 Expressive theme with Android system appearance and dynamic color.
-// @version 0.11.17
+// @version 0.11.18
 // @author onichan0923
 // @enabled false
 // @bridge
@@ -1013,23 +1013,77 @@
       const rgb = [color >>> 16 & 255, color >>> 8 & 255, color & 255];
       return Math.max(...rgb) - Math.min(...rgb) <= 18;
     }
-    function defaultProfile(column, actions) {
-      const primary = actions && original(actionIn(ui.node(actions.children[0])));
-      const face = primary?.fill ?? primary?.background;
-      if (primary?.gradient || !primary?.brandFill && face >>> 24 >= 220 && !neutralSurface(face)) return false;
-      for (let n = column, d = 0; n && d < 8 && n.id !== ui.root(); n = parent(n), d++) {
-        const shape = original(n);
-        if (shape?.gradient) return false;
-        const color = shape?.fill ?? shape?.background ?? shape?.bg;
-        if (color >>> 24 >= 220) {
-          return neutralSurface(color);
-        }
-        if (n.accessibilityId === "profile-sheet") break;
+    function profileSheet(column) {
+      for (let n = column, d = 0; n && n.id !== ui.root() && d < 12; n = parent(n), d++) {
+        if (n.accessibilityId === "profile-sheet" || kindOf(n) === "sheet" || n.id === column.sheet) return n;
       }
-      return primary?.brandFill === true;
+      return column;
     }
-    function paintProfilePage(pager, column) {
+    function profileFill(shape) {
+      return shape?.fill ?? shape?.background ?? shape?.bg;
+    }
+    function profileInk(color) {
+      const linear = (shift) => {
+        const s = (color >>> shift & 255) / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      const luma = 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0);
+      return luma > 0.179 ? 4278190080 : 4294967295;
+    }
+    function profileColors(parts, actions, sheet) {
+      const primary = actions && original(actionIn(ui.node(actions.children[0])));
+      let base, accent, canvas, gradient = false;
+      const read = (shape) => {
+        const color = profileFill(shape);
+        if (shape?.gradient) gradient = true;
+        if (shape?.gradientColors) {
+          [base, accent] = shape.gradientColors;
+        } else if (color >>> 24 >= 220) {
+          canvas ??= color;
+          if (!shape.brandFill && !neutralSurface(color)) base ??= color;
+        }
+      };
+      for (let n = parts.column; n && n.id !== ui.root(); n = parent(n)) {
+        read(original(n));
+        const backdrop = children(n).find((c) => !interactive(c) && !c.children.length && original(c)?.gradient);
+        if (backdrop) read(original(backdrop));
+        if (n.id === sheet.id) break;
+      }
+      if (accent == null && primary && !primary.brandFill) read(primary);
+      if (base == null && !actions) {
+        const bannerId = ui.findDown(sheet.id, "profile-banner", 10);
+        const banner = bannerId != null ? ui.node(bannerId) : descendants(sheet, 7, 90).find((n) => {
+          const shape = original(n), fill = profileFill(shape);
+          return shellNode(n) && !interactive(n) && shape?.height >= 80 && shape.height <= 240 && fill >>> 24 >= 220 && !neutralSurface(fill);
+        });
+        if (banner) {
+          read(original(banner));
+          if (base == null) read(original(parent(banner)));
+        }
+      }
+      const indicator = original(parts.indicator), mark = profileFill(indicator);
+      if (base == null && gradient) base = canvas ?? mark;
+      if (base == null) return null;
+      accent ??= mark >>> 24 >= 220 && !indicator.brandFill && !neutralSurface(mark) ? mark : base;
+      const track = mix(canvas ?? base, base, 0.28);
+      const rail = mix(track, profileInk(accent), 0.16);
+      return { track: rail, accent, onAccent: profileInk(accent), ink: profileInk(rail) };
+    }
+    function paintProfileIdentity(sheet, canvas) {
+      const nameId = ui.findDown(sheet.id, "profile-name", 12);
+      const name = nameId != null ? ui.node(nameId) : descendants(sheet, 8, 100).find((n) => {
+        const [heading, handle] = children(n);
+        return shellNode(n) && !original(n)?.horizontal && !interactive(n) && heading && handle && (kindOf(heading) === "text" || original(heading)?.role === "header") && original(handle)?.horizontal && children(handle).some((c) => kindOf(c) === "text");
+      });
+      if (!name) return;
+      for (let n = name; n && n.id !== sheet.id; n = parent(n)) {
+        const shape = original(n), color = profileFill(shape);
+        if (["view", "stack", "scroll"].includes(kindOf(n)) && !shape?.gradient && color >>> 24 >= 220 && neutralSurface(color)) ui.update(n.id, canvas);
+      }
+    }
+    function paintProfilePage(pager, column, sheet) {
       const canvas = { background: palette.canvas, bg: 0, blur: null };
+      paintProfileIdentity(sheet, canvas);
       let boundary = column.sheet;
       for (let n = column, d = 0; boundary == null && n && d < 8; n = parent(n), d++) {
         if (n.accessibilityId === "profile-sheet" || kindOf(n) === "sheet") boundary = n.id;
@@ -1090,26 +1144,29 @@
       }
       const parts = profileTabs(pager);
       const actions = parts && findProfileActions(parts.container);
-      if (!parts || !defaultProfile(parts.column, actions)) {
+      if (!parts) {
         if (profileSelection?.pager === pager?.id) {
           clearProfileFace();
           profileSelection = null;
         }
         return;
       }
+      const sheet = profileSheet(parts.column), custom = profileColors(parts, actions, sheet);
+      const colors = custom ?? { ...palette, track: conversation.control };
       const { rail, entries, indicator } = parts;
       let active = entries.findIndex((n) => original(n)?.selected === true || n.checked === true);
       if (Number.isInteger(index) && index >= 0 && index < entries.length) active = index;
       else if (active < 0) active = profileSelection?.pager === pager.id && profileSelection.first === entries[0].id ? profileSelection.index : 0;
       profileSelection = { pager: pager.id, first: entries[0].id, index: active };
-      paintProfilePage(pager, parts.column);
+      if (custom) clearProfileFace();
+      else paintProfilePage(pager, parts.column, sheet);
       const strip = parent(rail), stripParent = parent(strip);
       const seam = stripParent && children(stripParent).find((n) => n.id !== strip.id && divider(n));
       if (seam) ui.update(seam.id, { opacity: 0, height: 0, minHeight: 0, margin: 0 });
       const pair = entries.length === 2;
       const railWidth = pair ? profileRailWidth(pager, parts) : null;
       const slotWidth = typeof railWidth === "number" ? Math.max(1, (railWidth - 8) / 2) : null;
-      ui.update(rail.id, { ...segmentTrack(), ...pair && {
+      ui.update(rail.id, { ...segmentTrack(), background: colors.track, ...pair && {
         width: railWidth,
         minWidth: slotWidth == null ? 0 : railWidth,
         minHeight: 44,
@@ -1119,11 +1176,11 @@
       } });
       ui.update(indicator.id, { opacity: 0 });
       entries.forEach((tab, i) => {
-        const selected = active === i, ink = selected ? palette.onAccent : palette.ink;
+        const selected = active === i, ink = selected ? colors.onAccent : colors.ink;
         const inset = original(tab)?.padding;
         ui.update(tab.id, {
           ...plainSurface,
-          background: selected ? palette.accent : 0,
+          background: selected ? colors.accent : 0,
           radius: 999,
           minHeight: 36,
           padding: [inset?.[0] || 0, 0, inset?.[2] || 0, 0],
@@ -1136,7 +1193,7 @@
           ui.update(n.id, { ...plainSurface, padding: 0, align: "center", justify: "center", gravity: "center" });
         ui.update(label.id, { worklet: null, color: ink, textAlign: "center", gravity: "center" });
       });
-      if (actions) {
+      if (actions && !custom) {
         rememberLayout("profile-actions", actions, 7);
         const [button, ...shortcuts] = children(actions).map(actionIn);
         profileButton(button);
@@ -2972,7 +3029,6 @@
       patch("composer", textField);
       patch(searchId, textField);
       patch("search.entry", { background: 0, activeBackground: palette.ripple, radius: 20, activeRadius: 20.5 });
-      patch({ prefix: "message.author:" }, { fontWeight: 700 });
       patch({ prefix: "message.timestamp:" }, { color: palette.muted });
       for (const name of headerNames) patch(name, { background: 0, borderWidth: 0 });
       patch("main-frame-gradient", gradients);
@@ -3044,7 +3100,7 @@
       copyLayout: {
         type: "button",
         title: "\u8907\u88FD\u4ECB\u9762\u7D50\u69CB",
-        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.17", layouts: Object.fromEntries(layouts) }))
+        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.18", layouts: Object.fromEntries(layouts) }))
       }
     });
     recordLayouts = settings.inspect === true;
@@ -3141,7 +3197,7 @@
       ...["social-sensitive", "social-spam", "social-sharing", "social-servers", "social-pages", "social-pager", "privacy-request", "privacy-profile"].map((n) => [n, preferenceSection])
     ];
     for (const [match, visit] of extraSurfaces) watch(match, visit);
-    for (const hint of ["profile-sheet", "profile-tabs", "profile-tab-pager"]) watch(hint, () => forLive(profilePager, paintProfile));
+    for (const hint of ["profile-sheet", "profile-name", "profile-banner", "profile-tabs", "profile-tab-pager"]) watch(hint, () => forLive(profilePager, paintProfile));
     watch("ignore", (n) => {
       for (let p = parent(n), d = 0; p && d < 8; p = parent(p), d++) {
         if (p.accessibilityId?.startsWith(requestActions.prefix)) {
