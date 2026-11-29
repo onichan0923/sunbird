@@ -1,5 +1,5 @@
 // @description Material 3 Expressive theme with Android system appearance and dynamic color.
-// @version 0.11.18
+// @version 0.11.19
 // @author onichan0923
 // @enabled false
 // @bridge
@@ -2424,7 +2424,10 @@
         }
       }
     }
-    function insetMessageContents(box, marker, messageId, cards, uploads, previous) {
+    function messageActions(node) {
+      return descendants(node, 5, 64).some((n) => (interactive(n) || original(n)?.role === "button") && actionLabel(n));
+    }
+    function insetMessageContents(box, marker, messageId, cards, uploads, following, previous) {
       const next = /* @__PURE__ */ new Map();
       for (const id of cards) next.set(id, "margin");
       for (const id of uploads) next.set(id, "upload");
@@ -2436,6 +2439,20 @@
       for (const n of children(box)) {
         if ((original(n)?.horizontal || isText(n)) && contains(n, (part) => part.accessibilityId === "message.author:" + messageId, 4)) next.set(n.id, "padding");
       }
+      const containers = /* @__PURE__ */ new Set();
+      for (const id of next.keys()) {
+        for (let n = parent(ui.node(id)); n && n.id !== box.id && !containers.has(n.id); n = parent(n)) {
+          containers.add(n.id);
+        }
+      }
+      function insetActions(n) {
+        if (next.has(n.id)) return;
+        if (containers.has(n.id)) children(n).forEach(insetActions);
+        else if (messageActions(n)) next.set(n.id, "margin");
+      }
+      for (const n of following) insetActions(n);
+      const content = childOf(marker, box.id);
+      if (content && containers.has(content.id)) insetActions(content);
       restoreContentInsets(previous, next);
       for (const [id, key] of next) {
         const node = ui.node(id);
@@ -2500,7 +2517,7 @@
         }
         const following2 = children(up).slice(up.children.indexOf(box.id) + 1);
         const hasMedia = !original(up)?.horizontal && following2.some(messageMedia);
-        let companion = hasMedia, unsafe = false, budget = 48;
+        let companion = hasMedia || up.id === lane?.id && following2.some(messageActions), unsafe = false, budget = 48;
         const scan = [...others];
         while (scan.length && budget-- > 0) {
           const n = scan.pop(), aid = n.accessibilityId || "";
@@ -2579,7 +2596,7 @@
       if (previous && previous.row !== row.id && rowBoxes.get(previous.row) === box.id) rowBoxes.delete(previous.row);
       const { paints, tint } = rowWash(box, row, previous?.paints);
       const replyBase = tint == null ? conversation.bubble : mix(conversation.bubble, tint, (tint >>> 24) / 255);
-      const insets = insetMessageContents(box, marker, id, cardInsets, uploads, previous?.insets);
+      const insets = insetMessageContents(box, marker, id, cardInsets, uploads, following, previous?.insets);
       bubbles.set(box.id, { replyBase, insets, marker: marker.id, name: marker.accessibilityId, list: anchor.list, row: row.id, paints });
       rowBoxes.set(row.id, box.id);
       const nativePad = original(box)?.padding || [0, 0, 0, 0];
