@@ -7,7 +7,7 @@ const theme = readFileSync(new URL("../src/theme.js", import.meta.url), "utf8");
 
 function createChat() {
   const nodes = new Map(), originals = new Map(), styles = new Map();
-  const watches = [], events = new Map();
+  const watches = [], events = new Map(), tags = new Map();
   let unload;
   function add(parent, kind, accessibilityId = null, props = {}) {
     const id = nodes.size + 1;
@@ -22,6 +22,11 @@ function createChat() {
     node.accessibilityId != null && node.accessibilityId.startsWith(match.prefix);
   const root = add(null, "stack"), list = add(root, "list");
   const ui = {
+    androidControlSurfaces: true, androidUploadInsets: true,
+    mount(parent, child) {
+      tags.set(parent, child.props.nativeID);
+      return () => tags.delete(parent);
+    },
     root: () => root.id,
     node: id => nodes.get(id),
     surface: id => originals.get(id),
@@ -52,13 +57,13 @@ function createChat() {
   function notify(n) {
     for (const [match, fn] of watches) if (matches(n, match)) fn(n);
   }
-  return { box, header, author, add, notify, events, styles, unload, nodes };
+  return { box, header, author, add, notify, events, styles, unload, nodes, tags };
 }
 
 for (const count of [1, 2, 4, 10]) {
   for (const captioned of [true, false]) {
     test(`preserve the native viewport and all ${count} upload targets, caption=${captioned}`, () => {
-      const { box, header, author, add, notify, events, styles, unload } = createChat();
+      const { box, header, author, add, notify, events, styles, unload, tags } = createChat();
       const caption = captioned && add(box, "view", "message.content:1", { padding: [1, 2, 3, 4] });
       if (caption) add(caption, "text");
       const anchor = caption || author;
@@ -75,11 +80,13 @@ for (const count of [1, 2, 4, 10]) {
       events.get("layout")({ node: anchor.id, accessibilityId: anchor.accessibilityId, payload: { width: 280 } });
       notify(anchor);
       for (const n of media) assert.equal(styles.has(n.id), false, "theme wrote to an upload node");
+      assert.equal(tags.get(wrap.id), "sunbird.m3e/upload");
       assert.deepEqual(styles.get(box.id).padding, [2, 5, 3, 10]);
       assert.equal(styles.get(box.id).clip, false);
       assert.deepEqual(styles.get(header.id).padding, [10, 0, 10, 0]);
       if (caption) assert.deepEqual(styles.get(caption.id).padding, [11, 2, 13, 4]);
       unload();
+      assert.equal(tags.has(wrap.id), false);
       assert.deepEqual(styles.get(box.id).padding, [2, 0, 3, 0]);
       assert.equal(styles.get(header.id).padding, 0);
       if (caption) assert.deepEqual(styles.get(caption.id).padding, [1, 2, 3, 4]);
@@ -88,7 +95,7 @@ for (const count of [1, 2, 4, 10]) {
 }
 
 test("a link card can share a message with an upload that arrives later", () => {
-  const { box, add, notify, styles } = createChat();
+  const { box, add, notify, styles, tags } = createChat();
   const caption = add(box, "view", "message.content:1");
   add(caption, "text");
   const card = add(box, "view", "embed:1:0");
@@ -102,6 +109,8 @@ test("a link card can share a message with an upload that arrives later", () => 
   const hit = add(upload, "stack", null, { pressable: true });
   const picture = add(hit, "image");
   notify(upload);
+  assert.equal(tags.get(upload.id), "sunbird.m3e/upload");
+  assert.equal(tags.has(card.id), false);
   for (const n of [upload, hit, picture]) assert.equal(styles.has(n.id), false);
   assert.deepEqual(styles.get(box.id).padding, [2, 5, 3, 10]);
   assert.deepEqual(styles.get(card.id).margin, [10, 0, 10, 0]);
