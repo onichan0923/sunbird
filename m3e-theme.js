@@ -1,5 +1,5 @@
 // @description Material 3 Expressive theme with Android system appearance and dynamic color.
-// @version 0.11.16
+// @version 0.11.17
 // @author onichan0923
 // @enabled false
 // @bridge
@@ -2355,13 +2355,22 @@
     function restoreContentInsets(previous, keep) {
       for (const [id, key] of previous || []) {
         if (keep?.get(id) === key) continue;
-        const node = ui.node(id);
-        if (node) ui.update(id, { [key]: original(node)?.[key] || 0 });
+        if (key === "upload") {
+          const mark = surfaceTags.get(id);
+          if (mark?.tag === "upload") {
+            mark.remove();
+            surfaceTags.delete(id);
+          }
+        } else {
+          const node = ui.node(id);
+          if (node) ui.update(id, { [key]: original(node)?.[key] || 0 });
+        }
       }
     }
-    function insetMessageContents(box, marker, messageId, cards, previous) {
+    function insetMessageContents(box, marker, messageId, cards, uploads, previous) {
       const next = /* @__PURE__ */ new Map();
       for (const id of cards) next.set(id, "margin");
+      for (const id of uploads) next.set(id, "upload");
       const isText = (n) => ["text", "markup"].includes(kindOf(n));
       if (marker.accessibilityId.startsWith(messageMatch.prefix)) {
         if (marker.id !== box.id && (isText(marker) || marker.children.length && children(marker).every(isText))) next.set(marker.id, "padding");
@@ -2372,7 +2381,13 @@
       }
       restoreContentInsets(previous, next);
       for (const [id, key] of next) {
-        const edges = original(ui.node(id))?.[key] || [0, 0, 0, 0];
+        const node = ui.node(id);
+        if (!node) continue;
+        if (key === "upload") {
+          markSurface(node, "upload", node.children[0]);
+          continue;
+        }
+        const edges = original(node)?.[key] || [0, 0, 0, 0];
         ui.update(id, { [key]: [edges[0] + 10, edges[1], edges[2] + 10, edges[3]] });
       }
       return next;
@@ -2488,10 +2503,14 @@
       }
       const following = parts.slice(body ? box.children.indexOf(body.id) + 1 : 0);
       const cardBranch = (n) => cardIds.has(n.id) || embeds.some((card) => childOf(card, n.id));
+      const uploads = /* @__PURE__ */ new Set();
       for (const part of following) {
-        if (!cardBranch(part) && gamePreview(part)) {
+        if (cardBranch(part)) continue;
+        if (gamePreview(part)) {
           fitCardBranch(part);
           cardInsets.add(part.id);
+        } else if (ui.androidUploadInsets && shellNode(part) && part.children.length && messageMedia(part) && !descendants(part, 8, 72).some((n) => ["text", "markup"].includes(kindOf(n)))) {
+          uploads.add(part.id);
         }
       }
       const media = cardInsets.size > 0 || photo || following.some(messageMedia);
@@ -2503,7 +2522,7 @@
       if (previous && previous.row !== row.id && rowBoxes.get(previous.row) === box.id) rowBoxes.delete(previous.row);
       const { paints, tint } = rowWash(box, row, previous?.paints);
       const replyBase = tint == null ? conversation.bubble : mix(conversation.bubble, tint, (tint >>> 24) / 255);
-      const insets = insetMessageContents(box, marker, id, cardInsets, previous?.insets);
+      const insets = insetMessageContents(box, marker, id, cardInsets, uploads, previous?.insets);
       bubbles.set(box.id, { replyBase, insets, marker: marker.id, name: marker.accessibilityId, list: anchor.list, row: row.id, paints });
       rowBoxes.set(row.id, box.id);
       const nativePad = original(box)?.padding || [0, 0, 0, 0];
@@ -3025,7 +3044,7 @@
       copyLayout: {
         type: "button",
         title: "\u8907\u88FD\u4ECB\u9762\u7D50\u69CB",
-        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.16", layouts: Object.fromEntries(layouts) }))
+        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.17", layouts: Object.fromEntries(layouts) }))
       }
     });
     recordLayouts = settings.inspect === true;

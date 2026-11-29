@@ -1,7 +1,7 @@
 Sunbird Android 系統外觀測試版
-Android 執行檔原始碼  https://github.com/onichan0923/sunbird/commit/c731a121e096ac9862f9539597a516bb11a9b747
-M3E 主題  https://github.com/onichan0923/sunbird/tree/1b81f87848643b75b6377e7c75a8f200d3291f25/plugins/m3e-theme
-系統字體  https://github.com/onichan0923/misc/blob/faa53b241086a34b3e9dd74be5c3f9afc67013c5/sunbird/system-font.js
+Android 執行檔原始碼  https://github.com/onichan0923/sunbird/commit/7b6856d110bc271e5aba823412657815a6b53974
+M3E 主題  https://github.com/onichan0923/sunbird/tree/8d8fee55a7eb87604570de8483cab18ff22d58a5/plugins/m3e-theme
+系統字體  https://github.com/onichan0923/sunbird/tree/7b6856d110bc271e5aba823412657815a6b53974/plugins/system-font
 Sunbird 修補器  https://github.com/sunbird-tools/sunbird
 WebAssembly 修補器和 JS 載入器取自 assets.sunbird.tools，固定於 2026.11.26.2140-47990f4 發佈版本。原項目以 MIT 授權發佈。
 下載來源、驗證雜湊與合併流程參考 https://github.com/sunbird-tools/site/tree/3c7bd1412d6f27a3363614f2407f249b010281e9 ，授權見 UPSTREAM-LICENSE。

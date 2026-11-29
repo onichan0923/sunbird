@@ -1,45 +1,16 @@
 {
   "arm64": {
-    "bytes": 4195320,
-    "sha256": "c7fa6a32033fddf6a3283492157db8c03a9fd5280783955eefd653370d325689",
+    "bytes": 4198496,
+    "sha256": "aa2e349b96c9e6e1a6b763e0178e7c003499a22a9d291fca8e60e2bbb329cc9b",
     "parts": [
-      "files/c731a12/arm64-0.bin",
-      "files/c731a12/arm64-1.bin",
-      "files/c731a12/arm64-2.bin",
-      "files/c731a12/arm64-3.bin",
-      "files/c731a12/arm64-4.bin",
-      "files/c731a12/arm64-5.bin",
-      "files/c731a12/arm64-6.bin",
-      "files/c731a12/arm64-7.bin",
-      "files/c731a12/arm64-8.bin",
-      "files/c731a12/arm64-9.bin",
-      "files/c731a12/arm64-10.bin",
-      "files/c731a12/arm64-11.bin",
-      "files/c731a12/arm64-12.bin",
-      "files/c731a12/arm64-13.bin",
-      "files/c731a12/arm64-14.bin",
-      "files/c731a12/arm64-15.bin"
+      "files/7b6856d/arm64.so.gz"
     ]
   },
   "armv7": {
-    "bytes": 3281172,
-    "sha256": "7fe2834d526585225bb1bb5e761ba6abeeb755109b8118d06e5931180d927e8b",
+    "bytes": 3286248,
+    "sha256": "a12ad862af4dade66c69feab89ca310032c750b6c4f7b48687f36b79c0f5648f",
     "parts": [
-      "files/c731a12/armv7-0.bin",
-      "files/c731a12/armv7-1.bin",
-      "files/c731a12/armv7-2.bin",
-      "files/c731a12/armv7-3.bin",
-      "files/c731a12/armv7-4.bin",
-      "files/c731a12/armv7-5.bin",
-      "files/c731a12/armv7-6.bin",
-      "files/c731a12/armv7-7.bin",
-      "files/c731a12/armv7-8.bin",
-      "files/c731a12/armv7-9.bin",
-      "files/c731a12/armv7-10.bin",
-      "files/c731a12/armv7-11.bin",
-      "files/c731a12/armv7-12.bin",
-      "files/c731a12/armv7-13.bin",
-      "files/c731a12/armv7-14.bin"
+      "files/7b6856d/armv7.so.gz"
     ]
   },
   "wasm": {
