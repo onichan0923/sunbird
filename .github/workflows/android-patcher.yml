@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_REVISION: 7b6856d110bc271e5aba823412657815a6b53974
+  SOURCE_REVISION: 5a1ce91bb00d1f63821de1a18547dbf6f7cc702b
 
 jobs:
   build:
@@ -55,9 +55,38 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
+  wasm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          persist-credentials: false
+      - name: Build the browser patcher
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
+          cargo +1.100.0 build --locked --profile wasm --target wasm32-unknown-unknown -p patcher-web
+          tool=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
+          url="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130"
+          curl -fsSLO "$url/$tool.tar.gz"
+          curl -fsSLO "$url/$tool.tar.gz.sha256sum"
+          expected=$(awk '{print $1}' "$tool.tar.gz.sha256sum")
+          echo "$expected  $tool.tar.gz" | sha256sum -c -
+          tar xzf "$tool.tar.gz" "$tool/wasm-bindgen"
+          "$tool/wasm-bindgen" --target web --out-dir browser target/wasm32-unknown-unknown/wasm/patcher_web.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-browser
+          path: |
+            browser/patcher_web.js
+            browser/patcher_web_bg.wasm
+          if-no-files-found: error
+          retention-days: 2
+
   package:
     runs-on: ubuntu-24.04
-    needs: build
+    needs: [build, wasm]
     permissions:
       contents: write
     steps:
@@ -88,10 +117,16 @@ jobs:
               path = prefix / (abi + ".so.gz")
               path.write_bytes(gzip.compress(data, compresslevel=9, mtime=0))
               entries[abi] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "parts": [path.as_posix()]}
+          outputs = Path(os.environ["RUNNER_TEMP"]) / "loaders"
+          wasm = (outputs / "patcher_web_bg.wasm").read_bytes()
+          wasm_path = prefix / "patcher_web.wasm.gz"
+          wasm_path.write_bytes(gzip.compress(wasm, compresslevel=9, mtime=0))
+          entries["wasm"] = {"bytes": len(wasm), "sha256": hashlib.sha256(wasm).hexdigest(), "parts": [wasm_path.as_posix()]}
+          (prefix / "patcher_web.js").write_bytes((outputs / "patcher_web.js").read_bytes())
           (prefix / "android.json").write_text(json.dumps(entries, indent=2) + "\n")
           PY
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f -- "files/${SOURCE_REVISION:0:7}/arm64.so.gz" "files/${SOURCE_REVISION:0:7}/armv7.so.gz" "files/${SOURCE_REVISION:0:7}/android.json"
+          git add -f -- "files/${SOURCE_REVISION:0:7}/arm64.so.gz" "files/${SOURCE_REVISION:0:7}/armv7.so.gz" "files/${SOURCE_REVISION:0:7}/android.json" "files/${SOURCE_REVISION:0:7}/patcher_web.js" "files/${SOURCE_REVISION:0:7}/patcher_web.wasm.gz"
           git commit -m "patcher: package loaders from ${SOURCE_REVISION:0:7}"
           git push origin HEAD:refs/heads/android-patcher-build
