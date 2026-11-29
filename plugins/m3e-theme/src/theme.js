@@ -2494,9 +2494,14 @@ if (phoenix.appearance) (() => {
     }
   }
 
-  // Keep the upload viewport at its native width. Only captions, author
-  // headers and confirmed cards get the bubble's extra horizontal inset.
-  function insetMessageContents(box, marker, messageId, cards, uploads, previous) {
+  // Reactions and component buttons may live in anonymous rows below a
+  // preview. Count text also identifies reaction chips with a custom emoji.
+  function messageActions(node) {
+    return descendants(node, 5, 64).some(n =>
+      (interactive(n) || original(n)?.role === "button") && actionLabel(n));
+  }
+
+  function insetMessageContents(box, marker, messageId, cards, uploads, following, previous) {
     const next = new Map();
     for (const id of cards) next.set(id, "margin");
     for (const id of uploads) next.set(id, "upload");
@@ -2510,6 +2515,23 @@ if (phoenix.appearance) (() => {
       if ((original(n)?.horizontal || isText(n)) &&
           contains(n, part => part.accessibilityId === "message.author:" + messageId, 4)) next.set(n.id, "padding");
     }
+    // Move a whole action row, including its hit targets and add-reaction
+    // button. Where a wrapper also holds an inset card, visit its siblings
+    // separately so the card and its own controls receive the inset only once.
+    const containers = new Set();
+    for (const id of next.keys()) {
+      for (let n = parent(ui.node(id)); n && n.id !== box.id && !containers.has(n.id); n = parent(n)) {
+        containers.add(n.id);
+      }
+    }
+    function insetActions(n) {
+      if (next.has(n.id)) return;
+      if (containers.has(n.id)) children(n).forEach(insetActions);
+      else if (messageActions(n)) next.set(n.id, "margin");
+    }
+    for (const n of following) insetActions(n);
+    const content = childOf(marker, box.id);
+    if (content && containers.has(content.id)) insetActions(content);
     restoreContentInsets(previous, next);
     for (const [id, key] of next) {
       const node = ui.node(id);
@@ -2572,7 +2594,7 @@ if (phoenix.appearance) (() => {
       if (!others.length) { if (up.parent === anchor.list) break; box = up; continue; }
       const following = children(up).slice(up.children.indexOf(box.id) + 1);
       const hasMedia = !original(up)?.horizontal && following.some(messageMedia);
-      let companion = hasMedia, unsafe = false, budget = 48;
+      let companion = hasMedia || (up.id === lane?.id && following.some(messageActions)), unsafe = false, budget = 48;
       const scan = [...others];
       while (scan.length && budget-- > 0) {
         const n = scan.pop(), aid = n.accessibilityId || "";
@@ -2656,7 +2678,7 @@ if (phoenix.appearance) (() => {
     if (previous && previous.row !== row.id && rowBoxes.get(previous.row) === box.id) rowBoxes.delete(previous.row);
     const { paints, tint } = rowWash(box, row, previous?.paints);
     const replyBase = tint == null ? conversation.bubble : mix(conversation.bubble, tint, (tint >>> 24) / 255);
-    const insets = insetMessageContents(box, marker, id, cardInsets, uploads, previous?.insets);
+    const insets = insetMessageContents(box, marker, id, cardInsets, uploads, following, previous?.insets);
     bubbles.set(box.id, { replyBase, insets, marker: marker.id, name: marker.accessibilityId, list: anchor.list, row: row.id, paints });
     rowBoxes.set(row.id, box.id);
     const nativePad = original(box)?.padding || [0, 0, 0, 0];

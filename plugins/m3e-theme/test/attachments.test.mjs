@@ -115,3 +115,49 @@ test("a link card can share a message with an upload that arrives later", () => 
   assert.deepEqual(styles.get(box.id).padding, [2, 5, 3, 10]);
   assert.deepEqual(styles.get(card.id).margin, [10, 0, 10, 0]);
 });
+
+test("inset a separate game action and the whole reactions row once", () => {
+  const { box, add, notify, styles, tags, unload } = createChat();
+  const caption = add(box, "view", "message.content:1");
+  add(caption, "text");
+  const upload = add(box, "view", "message.attachments:1");
+  add(add(upload, "stack", null, { pressable: true }), "image");
+  const play = add(box, "view", null, { pressable: true, margin: [0, 6, 0, 0] });
+  add(play, "text");
+  notify(caption);
+
+  const reactions = add(box, "view", null, { horizontal: true, margin: [0, 3, 0, 2] });
+  const chip = add(reactions, "view", null, { horizontal: true, pressable: true });
+  add(chip, "image");
+  add(chip, "text");
+  const plus = add(reactions, "view", null, { pressable: true });
+  add(plus, "image");
+  notify(caption);
+  notify(caption);
+
+  assert.equal(tags.get(upload.id), "sunbird.m3e/upload");
+  assert.deepEqual(styles.get(caption.id).padding, [10, 0, 10, 0]);
+  assert.deepEqual(styles.get(play.id).margin, [10, 6, 10, 0]);
+  assert.deepEqual(styles.get(reactions.id).margin, [10, 3, 10, 2]);
+  for (const item of [upload, chip, plus]) assert.equal(styles.get(item.id)?.margin, undefined);
+  unload();
+  assert.deepEqual(styles.get(play.id).margin, [0, 6, 0, 0]);
+  assert.deepEqual(styles.get(reactions.id).margin, [0, 3, 0, 2]);
+});
+
+test("inset the action beside a nested card without insetting buttons inside the card again", () => {
+  const { box, add, notify, styles } = createChat();
+  const caption = add(box, "view", "message.content:1");
+  add(caption, "text");
+  const wrapper = add(box, "view");
+  const card = add(wrapper, "view", "embed:1:0");
+  const inside = add(card, "view", null, { pressable: true });
+  add(inside, "text");
+  const actions = add(wrapper, "view", null, { horizontal: true });
+  const buttons = [1, 2].map(() => add(actions, "view", null, { pressable: true }));
+  for (const button of buttons) add(button, "text");
+  notify(caption);
+  assert.equal(styles.get(wrapper.id)?.margin, undefined);
+  for (const item of [card, actions]) assert.deepEqual(styles.get(item.id).margin, [10, 0, 10, 0]);
+  for (const item of [inside, ...buttons]) assert.equal(styles.get(item.id)?.margin, undefined);
+});
