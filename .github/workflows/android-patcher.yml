@@ -1,0 +1,97 @@
+name: Build Android patcher loaders
+
+on:
+  push:
+    branches: [android-patcher-build]
+    paths: [.github/workflows/android-patcher.yml]
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REVISION: 7b6856d110bc271e5aba823412657815a6b53974
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - abi: arm64
+            target: aarch64-linux-android
+            compiler: aarch64-linux-android
+          - abi: armv7
+            target: armv7-linux-androideabi
+            compiler: armv7a-linux-androideabi
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          persist-credentials: false
+      - name: Build the loader
+        env:
+          TARGET: ${{ matrix.target }}
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.0 --profile minimal --target "$TARGET"
+          ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          export ANDROID_NDK_HOME="$ndk"
+          tools="$ndk/toolchains/llvm/prebuilt/linux-x86_64"
+          export PATH="$tools/bin:$PATH"
+          ident=${TARGET//-/_}
+          export "CC_${ident}=${COMPILER}24-clang"
+          export "CXX_${ident}=${COMPILER}24-clang++"
+          export "AR_${ident}=llvm-ar"
+          export "CARGO_TARGET_${ident^^}_LINKER=${COMPILER}24-clang"
+          export "BINDGEN_EXTRA_CLANG_ARGS_${ident}=--sysroot=$tools/sysroot --target=${COMPILER}24"
+          cargo +1.100.0 build --locked --release --target "$TARGET" -p phoenix-loader
+          mkdir -p output
+          cp "target/$TARGET/release/libphoenix.so" "output/${{ matrix.abi }}.so"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.abi }}
+          path: output/*.so
+          if-no-files-found: error
+          retention-days: 2
+
+  package:
+    runs-on: ubuntu-24.04
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: android-patcher-build
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: ${{ runner.temp }}/loaders
+          merge-multiple: true
+      - name: Store the two build outputs for Pages
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 - <<'PY'
+          from pathlib import Path
+          import gzip
+          import hashlib
+          import json
+          import os
+
+          prefix = Path("files") / os.environ["SOURCE_REVISION"][:7]
+          prefix.mkdir(parents=True, exist_ok=True)
+          entries = {}
+          for abi in ("arm64", "armv7"):
+              data = (Path(os.environ["RUNNER_TEMP"]) / "loaders" / (abi + ".so")).read_bytes()
+              path = prefix / (abi + ".so.gz")
+              path.write_bytes(gzip.compress(data, compresslevel=9, mtime=0))
+              entries[abi] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "parts": [path.as_posix()]}
+          (prefix / "android.json").write_text(json.dumps(entries, indent=2) + "\n")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f -- "files/${SOURCE_REVISION:0:7}/arm64.so.gz" "files/${SOURCE_REVISION:0:7}/armv7.so.gz" "files/${SOURCE_REVISION:0:7}/android.json"
+          git commit -m "patcher: package loaders from ${SOURCE_REVISION:0:7}"
+          git push origin HEAD:refs/heads/android-patcher-build
