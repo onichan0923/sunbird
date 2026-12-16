@@ -1,5 +1,5 @@
 // @description Material 3 Expressive theme with Android system appearance and dynamic color.
-// @version 0.11.19
+// @version 0.11.20
 // @author onichan0923
 // @enabled false
 // @permissions hooks
@@ -8,8 +8,14 @@
 "use strict";
 (() => {
   // plugins/m3e-theme/src/theme.js
-  if (phoenix.appearance) (() => {
+  (() => {
     const ui = phoenix.ui;
+    if (!phoenix.appearance) {
+      throw new Error("M3E \u9700\u8981\u652F\u63F4\u7CFB\u7D71\u5916\u89C0\u7684 Android \u7248 Sunbird\uFF0C\u8ACB\u7528 M3E \u4FEE\u88DC\u5668\u91CD\u65B0\u4FEE\u88DC\u3002");
+    }
+    if (typeof ui?.onNode !== "function" || typeof ui.onEvent !== "function" || typeof ui.patchProps !== "function") {
+      throw new Error("M3E \u7F3A\u5C11 Hooks \u6B0A\u9650\uFF0C\u8ACB\u66F4\u65B0 m3e-theme \u63D2\u4EF6\u6216\u9084\u539F APK \u5167\u5EFA\u7248\u3002");
+    }
     const palettes = {
       dark: {
         canvas: 4280424218,
@@ -3118,7 +3124,7 @@
       copyLayout: {
         type: "button",
         title: "\u8907\u88FD\u4ECB\u9762\u7D50\u69CB",
-        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.18", layouts: Object.fromEntries(layouts) }))
+        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.20", layouts: Object.fromEntries(layouts) }))
       }
     });
     recordLayouts = settings.inspect === true;

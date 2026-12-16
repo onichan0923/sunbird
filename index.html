@@ -9,7 +9,7 @@
 <link rel="icon" href="data:,">
 <title>Sunbird · Android 修補器</title>
 <link rel="stylesheet" href="./style.css">
-<script type="module" src="./app.js?v=0.8.4-r1"></script>
+<script type="module" src="./app.js?v=0.8.4-r2"></script>
 </head>
 <body>
 <header><div class="wrap nav"><span class="brand">Sunbird</span><a href="https://github.com/onichan0923/sunbird/tree/android-system-appearance">GitHub ↗</a></div></header>
@@ -32,7 +32,7 @@
 <label>應用程式<select id="mode"><option value="side">與現有 Discord 並存</option><option value="replace">使用 com.discord 套件名稱</option></select></label>
 <div class="grid extra"><label id="package-label">套件名稱<input id="package" value="com.discord.phoenix" spellcheck="false" autocapitalize="none"></label><label>顯示名稱<input id="label" maxlength="50" placeholder="Discord Phoenix" autocomplete="off"></label></div>
 </div></section>
-<section><h2>插件</h2><div class="panel"><label class="check"><input id="theme" type="checkbox" checked><span><strong>M3E 主題</strong><small>0.11.19 · 跟隨系統外觀，Android 12 以上支援莫奈取色</small></span></label>
+<section><h2>插件</h2><div class="panel"><label class="check"><input id="theme" type="checkbox" checked><span><strong>M3E 主題</strong><small>0.11.20 · 跟隨系統外觀，Android 12 以上支援莫奈取色。手動安裝的舊版會覆蓋內建版，請一併更新。</small></span></label>
 <label class="check"><input id="font-changer" type="checkbox" name="official" value="font-changer" checked><span><strong>Font Changer</strong><small>官方 0.2.0 · 預設使用 Discord 字體。開啟插件設定，將 Font 選為 System 或匯入 TTF／OTF，然後重啟。</small></span></label>
 <label class="check"><input id="recover" type="checkbox"><span><strong>修復 M3E 白屏</strong><small>首次開啟時暫停 M3E，包括手動安裝的同名插件。保留登入、聊天資料及其他插件。</small></span></label>
 <label class="check"><input type="checkbox" name="official" value="taptap" checked><span><strong>Tap Tap</strong><small>連點兩下訊息即可回覆，連點自己的訊息可編輯</small></span></label>
@@ -42,8 +42,8 @@
 <label class="check"><input type="checkbox" name="official" value="dearrow" checked><span><strong>DeArrow</strong><small>使用 DeArrow 替換 YouTube 標題與縮圖</small></span></label>
 <label class="check"><input type="checkbox" name="official" value="clear-urls" checked><span><strong>Clear URLs</strong><small>清除連結的追蹤參數</small></span></label>
 <label class="check"><input type="checkbox" name="official" value="message-logger" checked><span><strong>Message Logger</strong><small>保留已刪除的訊息與編輯記錄</small></span></label>
-<details><summary>其他原版插件（11 個）</summary>
-<label class="check"><input type="checkbox" name="official" value="fakenitro"><span><strong>FakeNitro</strong><small>以連結傳送自訂表情並顯示貼圖及 GIF</small></span></label>
+<label class="check"><input type="checkbox" name="official" value="fakenitro" checked><span><strong>FakeNitro</strong><small>以連結傳送自訂表情並顯示貼圖及 GIF</small></span></label>
+<details><summary>其他原版插件（10 個）</summary>
 <label class="check"><input type="checkbox" name="official" value="global-badges"><span><strong>Global Badges</strong><small>在個人檔案顯示其他客戶端的徽章，會向 Equibadges 取得徽章資料</small></span></label>
 <label class="check"><input type="checkbox" name="official" value="hide-composer-buttons"><span><strong>Hide Composer Buttons</strong><small>隱藏訊息輸入列上選定的按鈕</small></span></label>
 <label class="check"><input type="checkbox" name="official" value="no-profile-themes"><span><strong>No Profile Themes</strong><small>隱藏個人檔案主題、特效與頭像裝飾</small></span></label>
