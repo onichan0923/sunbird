@@ -1,5 +1,12 @@
-if (phoenix.appearance) (() => {
+(() => {
   const ui = phoenix.ui;
+  if (!phoenix.appearance) {
+    throw new Error("M3E 需要支援系統外觀的 Android 版 Sunbird，請用 M3E 修補器重新修補。");
+  }
+  if (typeof ui?.onNode !== "function" || typeof ui.onEvent !== "function" ||
+      typeof ui.patchProps !== "function") {
+    throw new Error("M3E 缺少 Hooks 權限，請更新 m3e-theme 插件或還原 APK 內建版。");
+  }
   // Fixed approximation of the supplied Monet palette: rose A1/A2 and warm N1/N2.
   const palettes = {
     dark: {
@@ -3198,7 +3205,7 @@ if (phoenix.appearance) (() => {
     },
     copyLayout: {
       type: "button", title: "複製介面結構",
-      onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.18", layouts: Object.fromEntries(layouts) })),
+      onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.20", layouts: Object.fromEntries(layouts) })),
     },
   });
   recordLayouts = settings.inspect === true;

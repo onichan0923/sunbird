@@ -1128,6 +1128,8 @@ declare namespace Phoenix {
     fetch?: string[];
     stores?: true;
     messages?: true;
+    /// Sunbird v0.8.4 grants the view tree and bridge together with all non-native permissions.
+    hooks?: true;
     bridge?: true;
     /// `phoenix.ui`'s raw view tree (`onEvent`, `dispatch`, `onNode`, `patchProps`, `update`,
     /// `find`, `findDown`, `node`, `root`, `mount`), which holds whatever the screen shows.
