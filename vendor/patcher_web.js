@@ -12,6 +12,13 @@ export class Build {
         wasm.__wbg_build_free(ptr, 0);
     }
     /**
+     * A split backed by a browser `Blob`, streamed on demand by [`Self::merge_blobs`].
+     * @param {Blob} apk
+     */
+    addApkBlob(apk) {
+        wasm.build_addApkBlob(this.__wbg_ptr, apk);
+    }
+    /**
      * A split of any kind, told apart by its contents.
      * @param {Uint8Array | number[]} bytes
      */
@@ -98,6 +105,60 @@ export class Build {
         wasm.build_addPlugin(this.__wbg_ptr, ptr0, len0, ptr1, len1);
     }
     /**
+     * A wasm component plugin, `plugins/<name>.wasm` on the site.
+     * @param {string} name
+     * @param {Uint8Array | number[]} bytes
+     */
+    addWasmPlugin(name, bytes) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.build_addWasmPlugin(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+    }
+    /**
+     * Leaves Discord as it ships, only merged and signed: no access patches,
+     * and no libraries, plugins or Frida, which the merge then refuses.
+     */
+    keepStock() {
+        wasm.build_keepStock(this.__wbg_ptr);
+    }
+    /**
+     * Patches, merges and signs the splits added through [`Self::add_apk_blob`]
+     * directly into an APK `Blob`. Reads each split on demand with
+     * `FileReaderSync` (worker-only) and reuses unchanged slices of the input
+     * `Blob`s, keeping peak wasm memory to one patched file at a time.
+     * @param {string | null | undefined} _package
+     * @param {string | null | undefined} label
+     * @param {Function} log
+     * @returns {Blob}
+     */
+    mergeBlobs(_package, label, log) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = isLikeNone(_package) ? 0 : passStringToWasm0(_package, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = isLikeNone(label) ? 0 : passStringToWasm0(label, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.build_mergeBlobs(this.__wbg_ptr, ptr0, len0, ptr1, len1, log);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
      * Patches and merges the splits into one signed APK. `log` gets each
      * step. The returned views stay valid until the next call into wasm.
      * @param {string | null | undefined} _package
@@ -128,6 +189,14 @@ export class Build {
         this.__wbg_ptr = ret;
         BuildFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * @param {string} name
+     */
+    selectPlugin(name) {
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.build_selectPlugin(this.__wbg_ptr, ptr0, len0);
     }
     /**
      * Embeds frida-gadget, gzipped or not, running `bootstrap` with the
@@ -186,6 +255,24 @@ export class IpaBuild {
             throw e;
         }
         wasm.ipabuild_addPlugin(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+    }
+    /**
+     * @param {string} name
+     * @param {Uint8Array | number[]} bytes
+     */
+    addWasmPlugin(name, bytes) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.ipabuild_addWasmPlugin(this.__wbg_ptr, ptr0, len0, ptr1, len1);
     }
     constructor() {
         const ret = wasm.ipabuild_new();

@@ -1,4 +1,4 @@
-import init,{Build} from './vendor/patcher_web.js?v=0.11.18';
+import init,{Build} from './vendor/patcher_web.js?v=0.8.4-r1';
 import {addNameFonts} from './name-fonts.js?v=0.4.1';
 
 const tracker='https://tracker.vendetta.rocks/tracker/download/';
@@ -21,7 +21,7 @@ async function unpack(asset){
 class SplitError extends Error {}
 async function split(code,name,hashes,optional=false){
   const path='android/'+code+'/'+name+'.apk',pin=hashes[path];
-  const urls=pin?[mirror+path,proxy+code+'/'+name,tracker+code+'/'+name]:[proxy+code+'/'+name,tracker+code+'/'+name];
+  const urls=pin&&code==='357200'?[mirror+path,proxy+code+'/'+name,tracker+code+'/'+name]:[proxy+code+'/'+name,tracker+code+'/'+name];
   report('下載 '+name+'.apk…');let missing=false;
   for(const url of urls){
     let response,bytes;
@@ -42,7 +42,7 @@ async function input(build,r){
     for(const file of r.files){report('讀取 '+file.name+'…');build.addApk(new Uint8Array(await file.arrayBuffer()));}
     return;
   }
-  const hashes=await (await get('./split-hashes.json')).json();
+  const hashes=await (await get('./split-hashes.json?v=0.8.4-r1')).json();
   build.addApk(await split(r.version,'base',hashes));
   build.addApk(await split(r.version,r.abi==='arm64'?'config.arm64_v8a':'config.armeabi_v7a',hashes));
   const order=Object.keys(dpi).sort((a,b)=>Math.abs(dpi[a]-dpi[r.density])-Math.abs(dpi[b]-dpi[r.density])||dpi[b]-dpi[a]);
@@ -61,32 +61,34 @@ async function input(build,r){
 onmessage=async({data:r})=>{
   let build;
   try{
-    const specs=await (await get('./loaders.json?v=0.11.18')).json();
+    const specs=await (await get('./loaders.json?v=0.8.4-r1')).json();
     await init({module_or_path:await unpack(specs.wasm)});
     build=new Build();
     await input(build,r);
     report('加入系統外觀執行檔…');
     build.addLibrary('libplm.so',await unpack(specs[r.abi]));
-    build.addLibrary('libshadowhook_nothing.so',new Uint8Array(await (await get('./vendor/shadow-'+r.abi+'.so')).arrayBuffer()));
+    build.addLibrary('libshadowhook_nothing.so',new Uint8Array(await (await get('./vendor/shadow-'+r.abi+'.so?v=0.8.4-r1')).arrayBuffer()));
     if(r.theme || r.recover){
-      const source=await (await get('./m3e-theme.js?v=0.11.19')).text();
+      const source=await (await get('./m3e-theme.js?v=0.11.19-r1')).text();
       // The runtime reads this line from the APK before looking up installed
       // JS. The token belongs to this APK so reopening it respects later choices.
       const pause=r.recover?'// @pause-once '+crypto.randomUUID().replaceAll('-','')+'\n':'';
       build.addPlugin('m3e-theme',pause+source.replace(/^\/\/ @enabled false\r?\n/m,''));
     }
     const used=new Set(r.theme||r.recover?['m3e-theme']:[]);
-    if(r.systemFont){
+    if(r.official.includes('font-changer')){
       report('讀取 Discord 原版的 12 款名稱字體…');
       try { await addNameFonts(build,[proxy+'356200/base',tracker+'356200/base'],r.fontApk); }
       catch(error){throw new SplitError(error.message);}
-      build.addPlugin('system-font',await (await get('./system-font.js?v=0.4.1')).text());
-      used.add('system-font');
     }
     for(const name of r.official ?? []){
       if(!/^[a-z0-9-]+$/.test(name)||used.has(name))throw new Error('原版插件名稱無效或重複：'+name);
-      const source=await (await get('./official/8559cbe/'+name+'.js')).text();
-      build.addPlugin(name,source);
+      const url='./official/v0.8.4/'+name;
+      if(['platform-indicators','message-logger','reviewdb','fakenitro'].includes(name)){
+        build.addPlugin(name,await (await get(url+'.js')).text());
+      }else{
+        build.addWasmPlugin(name,new Uint8Array(await (await get(url+'.wasm')).arrayBuffer()));
+      }
       used.add(name);
     }
     for(const file of r.plugins){

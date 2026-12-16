@@ -2,6 +2,7 @@
 // @version 0.11.19
 // @author onichan0923
 // @enabled false
+// @permissions hooks
 // @bridge
 // @ui-tree
 "use strict";
