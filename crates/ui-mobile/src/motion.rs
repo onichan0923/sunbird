@@ -227,6 +227,13 @@ impl TryFrom<Vec<i32>> for Worklet {
 }
 
 impl Worklet {
+   /// Checks the channel kinds and scalar/color widths before rebinding a live
+   /// program.
+   #[must_use]
+   pub fn same_channels(&self, other: &Self) -> bool {
+      self.channels == other.channels
+   }
+
    /// How many slots [`Self::bind`] uses.
    #[must_use]
    pub fn slot_count(&self) -> i32 {
@@ -337,5 +344,29 @@ impl Bound {
             }
          })
          .collect()
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn rebinding_preserves_the_live_descriptor_after_the_channels() {
+      // Both versions bind the same scalar and ARGB channels. Only the
+      // host interprets the words after their slot table.
+      let program = |tail: &[i32]| {
+         let mut words = vec![MAGIC, 2, 1, 0, 42, 42, 42, 42, 8, 1, 43, 44, 45, 46];
+         words.extend(tail);
+         Worklet::try_from(words).unwrap()
+      };
+      let old = program(&[0, -1]);
+      let new = program(&[0, 0, -1]);
+      assert!(old.same_channels(&new));
+      let bound = new.bind(100);
+      assert_eq!(bound.words, [
+         MAGIC, 2, 1, 0, 100, 100, 100, 100, 8, 1, 101, 102, 103, 104, 0, 0, -1
+      ]);
+      assert!(Worklet::try_from(vec![MAGIC, i32::MAX]).is_err());
    }
 }

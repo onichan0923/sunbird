@@ -26,6 +26,12 @@ use std::{
    time::Duration,
 };
 
+pub use phoenix_wire::names::{
+   Event,
+   Field,
+   Method,
+   Module,
+};
 use phoenix_wire::{
    DispatchEvent,
    HostCall,
@@ -40,163 +46,9 @@ use crate::bridge::{
    Action,
 };
 
-/// A host module's method, named `Module.method`.
-#[derive(Clone, Copy)]
-pub enum Method {
-   NetworkingRequest,
-   LinkingOpenUrl,
-   SystemOverlayToast,
-   ClipboardSetString,
-   MediaPickerPick,
-   MediaPickerRead,
-   MediaPickerRelease,
-   TimingSet,
-   AppStateSetTheme,
-}
-
-impl Method {
-   const ALL: [Self; 9] = [
-      Self::NetworkingRequest,
-      Self::LinkingOpenUrl,
-      Self::SystemOverlayToast,
-      Self::ClipboardSetString,
-      Self::MediaPickerPick,
-      Self::MediaPickerRead,
-      Self::MediaPickerRelease,
-      Self::TimingSet,
-      Self::AppStateSetTheme,
-   ];
-
-   const fn name(self) -> &'static str {
-      match self {
-         Self::NetworkingRequest => "Networking.request",
-         Self::LinkingOpenUrl => "Linking.openURL",
-         Self::SystemOverlayToast => "SystemOverlay.toast",
-         Self::ClipboardSetString => "Clipboard.setString",
-         Self::MediaPickerPick => "MediaPicker.pick",
-         Self::MediaPickerRead => "MediaPicker.read",
-         Self::MediaPickerRelease => "MediaPicker.release",
-         Self::TimingSet => "Timing.set",
-         Self::AppStateSetTheme => "AppState.setTheme",
-      }
-   }
-
-   fn module(self) -> &'static str {
-      let name = self.name();
-      name.split_once('.').map_or(name, |(module, _)| module)
-   }
-}
-
-/// A host event Phoenix's Java side dispatches to the guest.
-#[derive(Clone, Copy)]
-pub enum Event {
-   Http,
-   Picked,
-   Read,
-   Timer,
-   Ws,
-   Appearance,
-   App,
-}
-
-impl Event {
-   const ALL: [Self; 7] = [
-      Self::Http,
-      Self::Picked,
-      Self::Read,
-      Self::Timer,
-      Self::Ws,
-      Self::Appearance,
-      Self::App,
-   ];
-
-   const fn name(self) -> &'static str {
-      match self {
-         Self::Http => "@http",
-         Self::Picked => "@picked",
-         Self::Read => "@read",
-         Self::Timer => "@timer",
-         Self::Ws => "@ws",
-         Self::Appearance => "@appearance",
-         Self::App => "@app",
-      }
-   }
-}
-
-/// A field of a host call's or event's arguments.
-#[derive(Clone, Copy)]
-pub enum Field {
-   Id,
-   Error,
-   Method,
-   Url,
-   Headers,
-   Status,
-   Text,
-   Kind,
-   Max,
-   Extensions,
-   Files,
-   Handle,
-   Handles,
-   Name,
-   Denied,
-   Delay,
-   Brand,
-   BrandText,
-   Background,
-}
-
-impl Field {
-   const ALL: [Self; 19] = [
-      Self::Id,
-      Self::Error,
-      Self::Method,
-      Self::Url,
-      Self::Headers,
-      Self::Status,
-      Self::Text,
-      Self::Kind,
-      Self::Max,
-      Self::Extensions,
-      Self::Files,
-      Self::Handle,
-      Self::Handles,
-      Self::Name,
-      Self::Denied,
-      Self::Delay,
-      Self::Brand,
-      Self::BrandText,
-      Self::Background,
-   ];
-
-   const fn name(self) -> &'static str {
-      match self {
-         Self::Id => "id",
-         Self::Error => "error",
-         Self::Method => "method",
-         Self::Url => "url",
-         Self::Headers => "headers",
-         Self::Status => "status",
-         Self::Text => "text",
-         Self::Kind => "kind",
-         Self::Max => "max",
-         Self::Extensions => "extensions",
-         Self::Files => "files",
-         Self::Handle => "handle",
-         Self::Handles => "handles",
-         Self::Name => "name",
-         Self::Denied => "denied",
-         Self::Delay => "delay",
-         Self::Brand => "brand",
-         Self::BrandText => "brandText",
-         Self::Background => "background",
-      }
-   }
-}
-
 /// The numbers, laid out as the module and method of each [`Method`], then
-/// each [`Event`], then each [`Field`], `None` where the build lacks the name.
+/// each [`Event`], then each [`Field`], then each [`Module`], `None` where the
+/// build lacks the name.
 pub struct Table(Vec<Option<u16>>);
 
 impl Table {
@@ -212,6 +64,10 @@ impl Table {
 
    pub fn key(&self, field: Field) -> Option<Key> {
       self.0[2 * Method::ALL.len() + Event::ALL.len() + field as usize].map(Key::new)
+   }
+
+   pub fn module(&self, module: Module) -> Option<u16> {
+      self.0[2 * Method::ALL.len() + Event::ALL.len() + Field::ALL.len() + module as usize]
    }
 }
 
@@ -241,14 +97,34 @@ pub fn table() -> Option<&'static Table> {
    TABLE.get()
 }
 
-/// Reads the numbers from the APK the app runs from. Takes about 100 ms, so
-/// it runs off the threads that wait on it.
+/// Reads the numbers from the APK the app runs from, or from what the last
+/// start saved for the same APK. Reading the APK takes 50 to 100 ms, so this
+/// runs off the threads that wait on it.
 #[cfg(target_os = "android")]
 pub fn load() -> Result<(), LoadError> {
    let path = base_apk()?;
+   let names = phoenix_wire::names::all();
+   // The loader ships inside the APK, so a stamp that still matches means the
+   // same Discord and the same names.
+   let saved = phoenix_runtime::state()
+      .map(|state| state.home.join("host-names.json"))
+      .zip(phoenix_runtime::located::stamp(&path));
+   if let Some((file, stamp)) = &saved
+      && let Some((_, numbers)) = std::fs::read(file)
+         .ok()
+         .and_then(|bytes| serde_json::from_slice::<(String, Vec<Option<u16>>)>(&bytes).ok())
+         .filter(|(saved, numbers)| saved == stamp && numbers.len() == names.len())
+   {
+      keep(&names, numbers);
+      return Ok(());
+   }
    let map = Map::open(&path).map_err(|source| LoadError::Io { path, source })?;
-   let names = names();
    let numbers = patcher::host_names(map.bytes(), &names).map_err(LoadError::Names)?;
+   if let Some((file, stamp)) = saved
+      && let Err(err) = phoenix_runtime::located::save(&file, &(stamp, &numbers))
+   {
+      log::warn!("host names: could not save {}: {err}", file.display());
+   }
    keep(&names, numbers);
    Ok(())
 }
@@ -257,20 +133,17 @@ pub fn load() -> Result<(), LoadError> {
 #[cfg(target_os = "ios")]
 pub fn load() -> Result<(), LoadError> {
    let state = phoenix_runtime::state().ok_or(LoadError::NotStarted)?;
-   let names = names();
+   let names = phoenix_wire::names::all();
    keep(&names, phoenix_sigs::ios::host_names(&state.image, &names));
    Ok(())
 }
 
-/// The names [`Table`] holds, in its order.
-fn names() -> Vec<&'static str> {
-   let mut names = Vec::new();
-   for method in Method::ALL {
-      names.extend([method.module(), method.name()]);
-   }
-   names.extend(Event::ALL.map(Event::name));
-   names.extend(Field::ALL.map(Field::name));
-   names
+/// Whether an `invoke` frame starting with `head` targets `module`.
+pub fn is_module(head: &[u8], module: Module) -> bool {
+   let Some((called, _)) = HostCall::target(head) else {
+      return false;
+   };
+   table().and_then(|host| host.module(module)) == Some(called)
 }
 
 fn keep(names: &[&str], numbers: Vec<Option<u16>>) {
@@ -282,20 +155,36 @@ fn keep(names: &[&str], numbers: Vec<Option<u16>>) {
    let _ = TABLE.set(Table(numbers));
 }
 
-/// The path of the APK the app runs from, which ART keeps mapped.
+/// The path of the APK the app runs from, found through the mapping that
+/// holds this library's code (or under the folder an extracted copy sits in),
+/// since Play services' `base.apk` can be mapped ahead of it.
 #[cfg(target_os = "android")]
 pub fn base_apk() -> Result<String, LoadError> {
-   std::fs::read_to_string("/proc/self/maps")
-      .map_err(|source| {
-         LoadError::Io {
-            path: "/proc/self/maps".to_owned(),
-            source,
-         }
-      })?
-      .lines()
-      .filter_map(|line| line.split_whitespace().nth(5))
-      .find(|path| path.ends_with("/base.apk"))
-      .map(str::to_owned)
+   let here = base_apk as *const () as usize;
+   let maps = std::fs::read_to_string("/proc/self/maps").map_err(|source| {
+      LoadError::Io {
+         path: "/proc/self/maps".to_owned(),
+         source,
+      }
+   })?;
+   let own = maps.lines().find_map(|line| {
+      let mut fields = line.split_whitespace();
+      let (start, end) = fields.next()?.split_once('-')?;
+      let start = usize::from_str_radix(start, 16).ok()?;
+      let end = usize::from_str_radix(end, 16).ok()?;
+      if !(start..end).contains(&here) {
+         return None;
+      }
+      fields.nth(4)
+   });
+   let own = std::path::Path::new(own.ok_or(LoadError::NoApk)?);
+   if own.ends_with("base.apk") {
+      return Ok(own.display().to_string());
+   }
+   own.ancestors()
+      .map(|dir| dir.join("base.apk"))
+      .find(|apk| apk.is_file())
+      .map(|apk| apk.display().to_string())
       .ok_or(LoadError::NoApk)
 }
 

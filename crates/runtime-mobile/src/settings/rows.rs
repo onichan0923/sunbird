@@ -3,7 +3,10 @@
 use phoenix_ui_mobile::{
    Prop,
    Props,
-   motion::Worklet,
+   motion::{
+      Spring,
+      Worklet,
+   },
    templates,
 };
 use phoenix_wire::Value;
@@ -14,6 +17,10 @@ use crate::settings::{
    ICON_PLUGIN,
    Press,
    Slot,
+   theme::{
+      Color,
+      template_props,
+   },
    tree::{
       Animate,
       Tree,
@@ -34,23 +41,33 @@ pub fn is_radius(key: Prop) -> bool {
 }
 
 pub fn section(title: &str, rows: Vec<Tree>) -> Tree {
+   section_with_title(title, rows, None)
+}
+
+/// `section`, tinting the header when `title_color` is set.
+fn section_with_title(title: &str, rows: Vec<Tree>, title_color: Option<i64>) -> Tree {
    let layouts = templates();
    let mut section = Tree::from_template(&layouts.section);
-   let mut group = Tree::from_template(&layouts.group);
-   group.kids = rows
-      .into_iter()
-      .enumerate()
-      .flat_map(|(index, row)| {
-         let divider = (index > 0).then(|| Tree::from_template(&layouts.divider));
-         divider.into_iter().chain([row])
-      })
-      .collect();
    if !title.is_empty() {
       let mut header = Tree::from_template(&layouts.header);
       header.set(Prop::TEXT, Some(text(title)));
+      if let Some(color) = title_color {
+         header.set(Prop::COLOR, Some(Value::I64(color)));
+      }
       section.kids.push(header);
    }
-   section.kids.push(group);
+   if !rows.is_empty() {
+      let mut group = Tree::from_template(&layouts.group);
+      group.kids = rows
+         .into_iter()
+         .enumerate()
+         .flat_map(|(index, row)| {
+            let divider = (index > 0).then(|| Tree::from_template(&layouts.divider));
+            divider.into_iter().chain([row])
+         })
+         .collect();
+      section.kids.push(group);
+   }
    section
 }
 
@@ -80,6 +97,21 @@ pub fn button_row(title: &str, icon: &str, press: Option<Press>, chevron: bool) 
    }
    root.press = press;
    root
+}
+
+/// `row`, a [`button_row`], with its icon and label in the danger color, for a
+/// press that removes something.
+pub fn danger(mut row: Tree) -> Tree {
+   // `root > row > [icon, label]`.
+   if let Some(inner) = row.kids.first_mut() {
+      if let Some(icon) = inner.kids.get_mut(0) {
+         icon.set(Prop::TINT, Some(Value::I64(Color::Error.argb())));
+      }
+      if let Some(label) = inner.kids.get_mut(1) {
+         label.set(Prop::COLOR, Some(Value::I64(Color::Error.argb())));
+      }
+   }
+   row
 }
 
 /// A button row without an icon, with a checkmark in the chevron's place when
@@ -119,6 +151,36 @@ pub fn value_row(label: &str, value: &str) -> Tree {
          value_node.set(Prop::TEXT, Some(text(value)));
       }
       row.kids.truncate(2);
+   }
+   root
+}
+
+/// A read-only notice: `title` heads the section and `value` wraps below,
+/// with both in the error tint when `danger`. Tinting the title keeps a notice
+/// that has no description distinct from a normal section heading.
+pub fn notice_section(title: &str, value: &str, danger: bool) -> Tree {
+   let color = danger.then(|| Color::Error.argb());
+   let rows = if value.is_empty() {
+      Vec::new()
+   } else {
+      vec![notice_row(value, danger)]
+   };
+   section_with_title(title, rows, color)
+}
+
+/// A notice's body, left-aligned and wrapping across the full row width, with
+/// the error tint when `danger`.
+fn notice_row(value: &str, danger: bool) -> Tree {
+   let mut root = value_row(value, "");
+   root.set(Prop::ACCESSIBILITY_LABEL, Some(text(value)));
+   if let Some(row) = root.kids.first_mut() {
+      row.kids.truncate(1);
+      if let Some(node) = row.kids.first_mut() {
+         let color = if danger { Color::Error } else { Color::Muted };
+         node.set(Prop::COLOR, Some(Value::I64(color.argb())));
+         node.set(Prop::FONT_SIZE, Some(Value::F64(14.0)));
+         node.set(Prop::LINE_HEIGHT, Some(Value::F64(18.0)));
+      }
    }
    root
 }
@@ -168,9 +230,10 @@ pub fn switch_row(
    }
    if let Some(track) = row.kids.get_mut(2).and_then(|wrap| wrap.kids.get_mut(0)) {
       track.press = Some(toggle);
-      animate(track, &layouts.track_worklet, &layouts.track_off, on);
+      let (track_worklet, knob_worklet) = super::batch::switch_worklets();
+      animate(track, track_worklet, &layouts.track_off, on);
       if let Some(knob) = track.kids.get_mut(0) {
-         animate(knob, &layouts.knob_worklet, &layouts.knob_off, on);
+         animate(knob, knob_worklet, &layouts.knob_off, on);
       }
    }
    if icon.is_none() {
@@ -182,15 +245,18 @@ pub fn switch_row(
 /// Gives a switch part built from the "on" template the props for `on` and a
 /// worklet to spring between both states.
 fn animate(node: &mut Tree, worklet: &'static Worklet, off: &Props, on: bool) {
+   let mut off = off.clone();
+   template_props(&mut off);
    let other = if on {
-      off.clone()
+      off
    } else {
-      std::mem::replace(&mut node.props, off.clone())
+      std::mem::replace(&mut node.props, off)
    };
    node.animate = Some(Animate {
       worklet,
       other,
       flipped: false,
+      spring: Spring::SWITCH,
    });
 }
 

@@ -102,7 +102,7 @@ unsafe fn read(env: *mut JNIEnv) -> Option<Appearance> {
    // SAFETY: every lookup and call is checked before using the result. All refs
    // are frame-local.
    unsafe {
-      let app = jvm::application(env).ok()?;
+      let app = crate::install::application(env).ok()?;
       let context = class!(android::content::Context).find(env).ok()?;
       let resources = RESOURCES.find(env).ok()?;
       let get_resources =

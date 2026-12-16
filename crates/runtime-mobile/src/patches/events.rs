@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
+use phoenix_runtime::PageEvent;
 use phoenix_ui_mobile::{
    Prop,
    inspect::WireJson,
@@ -25,9 +26,14 @@ use crate::{
       FIRST_ID,
       Handler,
       Patches,
+      Place,
       RESULTS_CAP,
-      aids::message_id,
+      aids::{
+         self,
+         message_id,
+      },
       commands,
+      mentions,
       number,
       patches,
       worker::{
@@ -131,6 +137,14 @@ impl Patches {
       if phoenix_runtime::remote::enabled() {
          self.record_view(node, event, payload);
       }
+      if event == mentions::LINK_PRESS
+         && mentions::on()
+         && let Some(press) = self.mention_press(node, payload)
+      {
+         // The lookup waits on Discord, which the worker must not.
+         std::thread::spawn(move || mentions::open(&press, &raw));
+         return true;
+      }
       if event == Prop::NAVIGATE.key()
          && let Some(page) = self.top_page_on(node)
       {
@@ -150,7 +164,7 @@ impl Patches {
       if event == ROW_LONG_PRESS
          && let Some(index) = payload.field(Prop::INDEX.key()).and_then(Value::as_i32)
       {
-         self.seen.long_pressed = self.row_message(node, index);
+         self.seen.long_pressed = self.row_place(node, index);
       }
       if !self.event_hooks.is_empty()
          && self.event_hooks.iter().any(|hook| hook.event == event)
@@ -179,19 +193,32 @@ impl Patches {
          }
          return true;
       }
-      if self.pickers > 0
+      if self.takes_emoji()
          && event == Prop::PRESS.key()
          && let Some(id) = self
             .mirror
             .accessibility_id(node)
             .and_then(|aid| aid.strip_prefix("expression.emoji:custom:"))
          && self.in_message_picker(node)
-         && let Some((input, text)) = self.mirror.composer()
+         && let Some((input, _)) = self.mirror.composer()
       {
          queue(Job::Emoji {
             input,
             id: id.to_owned(),
-            text: text.to_owned(),
+            frame: raw,
+         });
+         return true;
+      }
+      if self.takes_stickers()
+         && event == Prop::PRESS.key()
+         && let Some(id) = self
+            .mirror
+            .accessibility_id(node)
+            .and_then(|aid| aid.strip_prefix("expression.sticker:"))
+         && self.in_message_picker(node)
+      {
+         queue(Job::Sticker {
+            id:    id.to_owned(),
             frame: raw,
          });
          return true;
@@ -291,6 +318,16 @@ impl Patches {
          Handler::Choice { menu, index } => queue(Job::CloseMenu { menu, index }),
          Handler::PageBack(page) => queue(Job::ClosePage(page)),
          Handler::PageButton { page, index } => queue(Job::PagePress { page, index }),
+         Handler::Tree { page, key, toggle } => {
+            let event = toggle.map_or(PageEvent::Pressed(key), |on| PageEvent::Toggled(key, on));
+            queue(Job::TreeEvent { page, event });
+         },
+         Handler::TreePick { page, key, value } => {
+            queue(Job::TreeEvent {
+               page,
+               event: PageEvent::Typed(key, value),
+            });
+         },
          Handler::BannerPress(id) => queue(Job::BannerPressed(id)),
          Handler::BannerDismiss(id) => queue(Job::DismissBanner(id)),
          Handler::Mounted {
@@ -300,6 +337,7 @@ impl Patches {
          } => queue(Job::MountCallback { mount, callback }),
          Handler::Mounted { press: None, .. }
          | Handler::Input { .. }
+         | Handler::TreeInput { .. }
          | Handler::Page { .. }
          | Handler::Hold { .. } => {},
          Handler::Pick(name) => {
@@ -315,6 +353,17 @@ impl Patches {
    fn page_event(&mut self, node: i32, handler: &Handler, event: Key, payload: &Value) {
       let slot = self.slots.iter().find(|slot| slot.all.contains(&node));
       match *handler {
+         Handler::TreeInput { page, key } if event == Prop::CHANGE_TEXT.key() => {
+            let text = payload
+               .field(Prop::TEXT.key())
+               .and_then(Value::as_str)
+               .or_else(|| payload.as_str())
+               .unwrap_or_default();
+            queue(Job::TreeEvent {
+               page,
+               event: PageEvent::Typed(key, text.to_owned()),
+            });
+         },
          Handler::Input {
             contribution,
             index,
@@ -387,7 +436,10 @@ impl Patches {
    /// The composer input when `event` on `node` sends a message and a plugin
    /// wants to see it first.
    fn sending(&self, node: i32, event: Key) -> Option<i32> {
-      if self.commands.is_empty() && self.interceptors == 0 {
+      if self.commands.is_empty()
+         && self.interceptors == 0
+         && !phoenix_runtime::wasm_intercepts_sends()
+      {
          return None;
       }
       let (input, _) = self.mirror.composer()?;
@@ -403,5 +455,39 @@ impl Patches {
          .mirror
          .find_down(row, &|aid| message_id(aid).is_some(), 8)?;
       message_id(self.mirror.accessibility_id(hit)?).map(str::to_owned)
+   }
+
+   /// The message in row `index` of list `node`. A row without a message id
+   /// is placed by the nearest row that has one, counting message rows only.
+   pub fn row_place(&self, node: i32, index: i32) -> Option<Place> {
+      const NEAR_ROWS: i32 = 12;
+      if let Some(id) = self.row_message(node, index) {
+         return Some(Place::Message(id));
+      }
+      let message_row = |at: i32| {
+         let row = self.mirror.row(node, at)?;
+         Some(self.mirror.accessibility_id(row) == Some(aids::MESSAGE_ROW))
+      };
+      if message_row(index) != Some(true) {
+         return None;
+      }
+      for direction in [-1, 1] {
+         let mut offset = 0;
+         for step in 1..=NEAR_ROWS {
+            let other = index + direction * step;
+            match message_row(other) {
+               None => break,
+               Some(false) => continue,
+               Some(true) => offset += 1,
+            }
+            if let Some(anchor) = self.row_message(node, other) {
+               return Some(Place::MessageNear {
+                  anchor,
+                  offset: -direction * offset,
+               });
+            }
+         }
+      }
+      None
    }
 }

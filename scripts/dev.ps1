@@ -4,7 +4,7 @@ Fast build, patch, install, hot-reload, and live debug CLI for Phoenix Unlock.
 
 .EXAMPLE
 .\scripts\dev.ps1                     # Fast dev-fast Rust build + patch + install + launch
-.\scripts\dev.ps1 -Release            # Release build + update web/plugins/libphoenix-arm64.so + install
+.\scripts\dev.ps1 -Release            # Release build + update web/plugins/libphoenix-android-arm64.so + install
 .\scripts\dev.ps1 -SkipBuild          # Bundle plugins + patch + install (no Rust compile)
 .\scripts\dev.ps1 -HotReload taptap   # Bundle & hot-reload one plugin over ADB (<0.5s)
 .\scripts\dev.ps1 -Logs               # Print live logs from 127.0.0.1:4242
@@ -18,6 +18,7 @@ Fast build, patch, install, hot-reload, and live debug CLI for Phoenix Unlock.
 .\scripts\dev.ps1 -Desktop -Events MESSAGE  # Gateway events, Discord's API requests and native hook hits on desktop
 .\scripts\dev.ps1 -Desktop -Eval "phoenix.native.strings('MESSAGE_CREATE')"
 .\scripts\dev.ps1 -Sigscan strings "some text"   # Offline Discord.exe lookups: check, strings, refs, dis
+.\scripts\dev.ps1 -Change 1569        # Run a Gerrit change's circus-built Windows loader in Desktop Phoenix (no local build)
 #>
 [CmdletBinding()]
 param(
@@ -31,11 +32,14 @@ param(
    [string]$HotReload,
    [string]$Eval,
    [switch]$Logs,
+   [switch]$Health,
+   [switch]$ResetOnboarding,
    [switch]$Ops,
    [switch]$Events,
    [switch]$Tree,
    [switch]$Clear,
    [switch]$Sigscan,
+   [int]$Change,
    [Parameter(Position = 0)]
    [string]$Arg,
    [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -74,8 +78,19 @@ function Forward-DebugShell {
 # beside its plugins.
 function Get-DebugHeaders {
    if (-not $Desktop) { return @{} }
-   $tokenFile = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird\debug-shell-token"
-   if (-not (Test-Path $tokenFile)) { return @{} }
+   # The loader writes the token under the running install's data folder:
+   # DiscordPhoenix for the official install, <channel>\phoenix for a Discord
+   # channel install. Take the most recently written, which is the live one.
+   $roots = @("DiscordPhoenix\sunbird")
+   foreach ($ch in 'Discord', 'DiscordCanary', 'DiscordPTB', 'DiscordDevelopment') {
+      $roots += "$ch\phoenix\sunbird"
+   }
+   $tokenFile = $roots |
+      ForEach-Object { Join-Path $env:LOCALAPPDATA "$_\debug-shell-token" } |
+      Where-Object { Test-Path $_ } |
+      Sort-Object { (Get-Item $_).LastWriteTime } -Descending |
+      Select-Object -First 1
+   if (-not $tokenFile) { return @{} }
    @{ "X-Sunbird-Token" = (Get-Content $tokenFile -Raw).Trim() }
 }
 
@@ -110,13 +125,32 @@ if ($Logs) {
    Invoke-DebugGet "/logs"
    exit 0
 }
+if ($Health) {
+   Invoke-DebugGet "/health" | ConvertTo-Json -Depth 6
+   exit 0
+}
+if ($ResetOnboarding) {
+   $conf = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird\launcher.conf"
+   Remove-Item $conf -ErrorAction SilentlyContinue
+   Write-Host "Removed $conf"
+   if (-not $Desktop) { exit 0 }
+}
 if ($Sigscan) {
    $tools = Join-Path (Split-Path $TargetDir -Parent) "wintools"
    if (Test-Path $tools) { $env:PATH = "$tools;$env:PATH" }
    $env:CARGO_TARGET_DIR = $TargetDir
    & cargo +stable-x86_64-pc-windows-gnu build -q --release -p sigscan
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-   $exe = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\app\Discord.exe"
+   # Package 2.0.2 renamed the executable and Canary packages name it DiscordCanary;
+   # the newest one wins when several are there.
+   # FileVersionRaw has 16-bit parts (2.0.100825 reads 2.0.35289.0), so the
+   # FileVersion string decides when it parses.
+   $exe = Get-Item (Join-Path $env:LOCALAPPDATA "DiscordPhoenix\app\*") -Include Discord.exe, DiscordDevelopment.exe, DiscordCanary.exe |
+      Sort-Object {
+         $parsed = $null
+         $text = "$($_.VersionInfo.FileVersion)".Trim() -split '\s+' | Select-Object -First 1
+         if ([version]::TryParse($text, [ref]$parsed)) { $parsed } else { $_.VersionInfo.FileVersionRaw }
+      }, Name | Select-Object -Last 1 -ExpandProperty FullName
    $sigscanArgs = @($exe)
    if ($Arg) { $sigscanArgs += $Arg }
    if ($Rest) { $sigscanArgs += $Rest }
@@ -145,29 +179,57 @@ if ($Tree) {
 
 # Sub-second plugin hot-reload via Remote Debug Shell
 if ($HotReload) {
+   $rust = Test-Path (Join-Path $RepoRoot "plugins\$HotReload\Cargo.toml")
    $entry = Join-Path $RepoRoot "plugins\$HotReload\src\index.ts"
-   if (-not (Test-Path $entry)) { throw "Plugin entry not found: $entry" }
-   $esbuild = Find-Esbuild
-   $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "phoenix-hot-$HotReload.js"
+   if (-not $rust -and -not (Test-Path $entry)) { throw "Plugin entry not found: $entry" }
+   $env:ESBUILD = Find-Esbuild
+   $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "phoenix-hot"
+   $tmp = Join-Path $tmpDir $(if ($rust) { "$HotReload.wasm" } else { "$HotReload.js" })
    try {
-      $headerLines = Get-Content $entry | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
-      $banner = @()
-      foreach ($line in $headerLines) {
-         if ($line.StartsWith("//")) { $banner += $line } else { break }
-      }
-      & $esbuild $entry --bundle --format=iife --target=es2020 --outfile=$tmp
+      & node (Join-Path $RepoRoot "web\tools\bundle-plugins.ts") --out $tmpDir $HotReload
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      $body = [System.IO.File]::ReadAllText($tmp)
-      if ($banner.Count -gt 0) {
-         $body = ($banner -join "`n") + "`n" + $body
-      }
+      $body = [System.IO.File]::ReadAllBytes($tmp)
+      $type = if ($rust) { "application/wasm" } else { "text/javascript; charset=utf-8" }
       Forward-DebugShell
-      $resp = Invoke-RestMethod -Uri "http://127.0.0.1:4242/plugins/$HotReload" -Method Put -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -ContentType "text/javascript; charset=utf-8" -Headers (Get-DebugHeaders)
+      $resp = Invoke-RestMethod -Uri "http://127.0.0.1:4242/plugins/$HotReload" -Method Put -Body $body -ContentType $type -Headers (Get-DebugHeaders)
       Write-Host "Hot-reloaded $HotReload`: $($resp | ConvertTo-Json -Compress)"
    } finally {
       Remove-Item $tmp -Force -ErrorAction SilentlyContinue
    }
    exit 0
+}
+
+# A change's loader and injector from circus's windows-build check, run with
+# the installed plugins. Only the current patch set counts, so an upload after
+# review can't swap in a binary nobody read.
+if ($Change) {
+   $review = "https://review.sunbird.tools/changes/sunbird-tools%2Fsunbird~$Change"
+   # Gerrit prefixes its JSON with )]}' against script inclusion.
+   $info = (Invoke-WebRequest "$review`?o=CURRENT_REVISION" -UseBasicParsing).Content.Substring(4) | ConvertFrom-Json
+   $sha = $info.current_revision
+   # One folder per patch set: its output never changes, and the running
+   # Discord may hold an earlier download's DLL open.
+   $outDir = Join-Path $TargetDir "change\$sha"
+   if (-not (Test-Path (Join-Path $outDir "phoenix.dll"))) {
+      New-Item -ItemType Directory -Force $outDir | Out-Null
+      foreach ($file in "lib/phoenix.dll", "bin/phoenix-inject.exe") {
+         $url = "$review/revisions/$sha/circus-checks~ci-artifact?check=windows-build&path=$file"
+         try {
+            Invoke-WebRequest $url -OutFile (Join-Path $outDir (Split-Path $file -Leaf)) -UseBasicParsing
+         } catch {
+            Remove-Item $outDir -Recurse -Force
+            throw "no $file from windows-build on change $Change (has it passed?): $($_.Exception.Message)"
+         }
+      }
+   }
+   Write-Host "Change $Change at $($sha.Substring(0, 8))"
+   Get-Process Discord, DiscordDevelopment, DiscordCanary -ErrorAction SilentlyContinue |
+      Where-Object { $_.Path -like "*DiscordPhoenix*" } |
+      Stop-Process -Force
+   Start-Sleep -Milliseconds 500
+   $env:SUNBIRD_DEVTOOLS = "1"
+   & (Join-Path $outDir "phoenix-inject.exe") (Join-Path $outDir "phoenix.dll")
+   exit $LASTEXITCODE
 }
 
 # Desktop Phoenix: build the loader and injector, copy plugins to its home and
@@ -188,7 +250,24 @@ if ($Desktop) {
             Copy-Item (Get-Command as.exe).Source $tools -Force
          }
          $env:PATH = "$tools;$env:PATH"
+         if (-not (Get-Command gcc.exe -ErrorAction SilentlyContinue) -and (Test-Path "C:\Program Files\Git\mingw64\bin\gcc.exe")) {
+            # Newer Git for Windows keeps gcc's libiconv and libwinpthread only
+            # beside cc1, so gcc.exe fails to start (0xc0000135) without it.
+            $env:PATH = "$env:PATH;C:\Program Files\Git\mingw64\bin"
+            Get-ChildItem "C:\Program Files\Git\mingw64\libexec\gcc\x86_64-w64-mingw32" -Directory -ErrorAction SilentlyContinue |
+               ForEach-Object { $env:PATH = "$env:PATH;$($_.FullName)" }
+         }
+         # wasm-opt for the plugin bundler.
+         $buildBin = Join-Path (Split-Path $TargetDir -Parent) "bin"
+         if (Test-Path $buildBin) { $env:PATH = "$buildBin;$env:PATH" }
          $env:CARGO_TARGET_DIR = $TargetDir
+         # A running Phoenix maps the DLL, so cargo can't replace it, but Windows
+         # lets a mapped file be renamed.
+         $dll = Join-Path $TargetDir "$profileName\phoenix.dll"
+         if (Test-Path $dll) {
+            Remove-Item "$dll.old" -Force -ErrorAction SilentlyContinue
+            Move-Item $dll "$dll.old" -Force -ErrorAction SilentlyContinue
+         }
          Write-Host "Building phoenix-loader and phoenix-inject (windows, profile=$profileName)..."
          $cargoArgs = @("+stable-x86_64-pc-windows-gnu", "build", "-p", "phoenix-loader", "-p", "phoenix-inject")
          if ($Release) { $cargoArgs += "--release" } else { $cargoArgs += @("--profile", "dev-fast") }
@@ -203,10 +282,10 @@ if ($Desktop) {
       New-Item -ItemType Directory -Force $pluginDir | Out-Null
       (Get-Content (Join-Path $RepoRoot "web\plugins\index.json") -Raw | ConvertFrom-Json) |
          Where-Object { $_.name -ne "example" } |
-         ForEach-Object { Copy-Item (Join-Path $RepoRoot "web\plugins\$($_.name).js") $pluginDir -Force }
+         ForEach-Object { Copy-Item (Resolve-Path (Join-Path $RepoRoot "web\plugins\$($_.name).*") | Where-Object { $_.Path -match '\.(js|wasm)$' }) $pluginDir -Force }
 
       if (-not $NoLaunch) {
-         Get-Process Discord -ErrorAction SilentlyContinue |
+         Get-Process Discord, DiscordDevelopment, DiscordCanary -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -like "*DiscordPhoenix*" } |
             Stop-Process -Force
          Start-Sleep -Milliseconds 500
@@ -249,8 +328,9 @@ try {
          "Process"
       )
       $cleanPath = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'mingw' }) -join ';'
-      if (Test-Path "E:\phoenix-build\bin") {
-         $env:PATH = "E:\phoenix-build\bin;$cleanPath"
+      $buildBin = Join-Path (Split-Path $TargetDir -Parent) "bin"
+      if (Test-Path $buildBin) {
+         $env:PATH = "$buildBin;$cleanPath"
       } else {
          $env:PATH = $cleanPath
       }
@@ -262,8 +342,8 @@ try {
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       if ($Release) {
-         Copy-Item $soPath (Join-Path $RepoRoot "web\plugins\libphoenix-arm64.so") -Force
-         Write-Host "Updated web/plugins/libphoenix-arm64.so"
+         Copy-Item $soPath (Join-Path $RepoRoot "web\plugins\libphoenix-android-arm64.so") -Force
+         Write-Host "Updated web/plugins/libphoenix-android-arm64.so"
       }
    }
 
@@ -271,10 +351,10 @@ try {
    node web/tools/bundle-plugins.ts
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-   $loader = if (Test-Path $soPath) { $soPath } else { Join-Path $RepoRoot "web\plugins\libphoenix-arm64.so" }
+   $loader = if (Test-Path $soPath) { $soPath } else { Join-Path $RepoRoot "web\plugins\libphoenix-android-arm64.so" }
    $plugins = (Get-Content (Join-Path $RepoRoot "web\plugins\index.json") -Raw | ConvertFrom-Json) |
       Where-Object { $_.name -ne "example" } |
-      ForEach-Object { "--plugin"; Join-Path $RepoRoot "web\plugins\$($_.name).js" }
+      ForEach-Object { Resolve-Path (Join-Path $RepoRoot "web\plugins\$($_.name).*") | Where-Object { $_.Path -match '\.(js|wasm)$' } | ForEach-Object { "--plugin"; $_.Path } }
 
    $splits = @(
       (Join-Path $SplitDir "base.apk"),

@@ -1,9 +1,12 @@
 //! Rewrites Rust's UI batches to splice phoenix's nodes in, and takes view
 //! events on them out of Java's dispatches.
 
-use std::collections::{
-   HashMap,
-   HashSet,
+use std::{
+   collections::{
+      HashMap,
+      HashSet,
+   },
+   sync::OnceLock,
 };
 
 use memchr::memmem;
@@ -15,6 +18,11 @@ use phoenix_ui_mobile::{
    ViewKind,
    decode,
    encode,
+   get_prop,
+   motion::Worklet,
+   prop,
+   resolve_word_patches,
+   templates,
 };
 use phoenix_wire::{
    DispatchEvent,
@@ -29,7 +37,9 @@ use crate::{
       Entry,
       ICON_PLUGIN,
       Job,
+      Navigator,
       Press,
+      Rows,
       Screen,
       Settings,
       TITLE,
@@ -39,30 +49,91 @@ use crate::{
          section,
       },
       settings,
+      theme,
    },
 };
 
 const LOGOUT_ROW: &str = "settings.row.logout";
 
+static SWITCH_WORKLETS: OnceLock<(Worklet, Worklet)> = OnceLock::new();
+
+pub(super) fn switch_worklets() -> (&'static Worklet, &'static Worklet) {
+   SWITCH_WORKLETS.get().map_or_else(
+      || {
+         let layouts = templates();
+         (&layouts.track_worklet, &layouts.knob_worklet)
+      },
+      |(track, knob)| (track, knob),
+   )
+}
+
+/// The slot table is stable, but the descriptor after it changed on 358202.
+/// Take both complete programs from one of Phoenix's switches. Binding them
+/// replaces only its slot numbers and leaves its native descriptor intact.
+fn observe_switch(
+   creates: &HashMap<i32, (&ViewKind, &Props)>,
+   parents: &HashMap<i32, i32>,
+) -> Option<(Worklet, Worklet)> {
+   let layouts = templates();
+   let observed = |props: &Props, reference: &Worklet| {
+      let Value::Words(words) = get_prop(props, prop!("worklet"))? else {
+         return None;
+      };
+      let program = Worklet::try_from(words.clone()).ok()?;
+      program.same_channels(reference).then_some(program)
+   };
+   creates.iter().find_map(|(&id, &(kind, knob_props))| {
+      if id >= super::FIRST_ID || *kind != ViewKind::View {
+         return None;
+      }
+      let knob = observed(knob_props, &layouts.knob_worklet)?;
+      let track_id = parents.get(&id)?;
+      let (_, track_props) = creates.get(track_id)?;
+      let track = observed(track_props, &layouts.track_worklet)?;
+      std::iter::successors(Some(track_id), |id| parents.get(id))
+         .take(8)
+         .any(|id| {
+            creates
+               .get(id)
+               .and_then(|(_, p)| get_prop(p, Prop::ROLE))
+               .and_then(Value::as_str)
+               == Some("switch")
+         })
+         .then_some((track, knob))
+   })
+}
+
 /// Splices phoenix's nodes into a Rust-to-Java UI batch.
 pub fn rewrite_ops(batch: &[u8]) -> Action {
    // Most batches carry neither the Settings list nor a navigator, so they
    // pass without being decoded.
-   let relevant = settings().screen.is_some()
+   let learn_switch = SWITCH_WORKLETS.get().is_none() && memmem::find(batch, b"switch").is_some();
+   let relevant = learn_switch
+      || settings().screen.is_some()
       || memmem::find(batch, LOGOUT_ROW.as_bytes()).is_some()
       || memmem::find(batch, ViewKind::Navigator.as_str().as_bytes()).is_some();
    if !relevant {
       return Action::Pass;
    }
-   let ops = match decode(batch) {
+   let mut ops = match decode(batch) {
       Ok(ops) => ops,
       Err(err) => {
          log::warn!("settings: undecodable batch: {err}");
          return Action::Pass;
       },
    };
+   if learn_switch && !resolve_word_patches(&mut ops) {
+      return Action::Pass;
+   }
+   let theme_changed = theme::observe(&ops);
+   if theme_changed
+      && settings().screen.is_some()
+      && let Some(worker) = WORKER.get()
+   {
+      let _ = worker.send(Job::ThemeChanged);
+   }
    settings()
-      .rewrite(ops)
+      .rewrite(ops, learn_switch)
       .map_or(Action::Pass, |ops| Action::Replace(encode(&ops)))
 }
 
@@ -89,7 +160,7 @@ pub fn filter_dispatch(frame: &[u8]) -> Action {
          };
          let job = if *event == Prop::NAVIGATE.key()
             && !screen.stack.is_empty()
-            && Some(*node) == screen.navigator
+            && Some(*node) == screen.navigator_id()
          {
             let index = payload
                .field(Prop::INDEX.key())
@@ -104,8 +175,20 @@ pub fn filter_dispatch(frame: &[u8]) -> Action {
             } else {
                (*event == Prop::SUBMIT.key()).then_some(Job::Submit(field))
             }
-         } else if let Some(press) = state.handlers.get(node) {
-            (*event == Prop::PRESS.key()).then_some(Job::Press(*press))
+         } else if let Some(&press) = state.handlers.get(node) {
+            if press == Press::Measure {
+               let width = payload.field(prop!("width").key()).and_then(|width| {
+                  match width {
+                     Value::F64(width) => Some(*width),
+                     Value::I32(width) => Some(f64::from(*width)),
+                     _ => None,
+                  }
+               });
+               (*event == prop!("layout").key() && width.is_some_and(super::cards::measured))
+                  .then_some(Job::Refresh)
+            } else {
+               (*event == Prop::PRESS.key()).then_some(Job::Press(press))
+            }
          } else {
             continue;
          };
@@ -147,7 +230,7 @@ fn text_of(payload: &Value) -> Option<String> {
 }
 
 impl Settings {
-   fn entry_ops(&mut self) -> (Entry, Vec<Op>) {
+   pub(super) fn entry_ops(&mut self) -> (Entry, Vec<Op>) {
       let row = button_row(TITLE, ICON_PLUGIN, Some(Press::OpenMain), true);
       let mut section = section("", vec![row]);
       let mut ops = Vec::new();
@@ -161,7 +244,7 @@ impl Settings {
       )
    }
 
-   fn rewrite(&mut self, ops: Vec<Op>) -> Option<Vec<Op>> {
+   fn rewrite(&mut self, ops: Vec<Op>, learn_switch: bool) -> Option<Vec<Op>> {
       let mut creates = HashMap::new();
       let mut parents = HashMap::new();
       for op in &ops {
@@ -180,6 +263,16 @@ impl Settings {
             _ => {},
          }
       }
+      if learn_switch && let Some(pair) = observe_switch(&creates, &parents) {
+         let _ = SWITCH_WORKLETS.set(pair);
+         if self
+            .screen
+            .as_ref()
+            .is_some_and(|screen| !screen.stack.is_empty())
+         {
+            super::refresh();
+         }
+      }
       self.find_screen(&creates, &parents);
       self.screen.as_ref()?;
       let stacks = creates
@@ -194,16 +287,17 @@ impl Settings {
       let mut rest = ops.into_iter();
       while let Some(op) = rest.next() {
          let screen = self.screen.as_ref().expect("checked above");
-         let (list, navigator) = (screen.list, screen.navigator);
+         let (list, navigator) = (screen.list, screen.navigator_id());
          match op {
             Op::Children { id, ids } if id == list => {
                let search = ids.first().copied().filter(|first| stacks.contains(first));
                self.list_changed(ids, search, &mut out);
                changed = true;
             },
-            Op::ChildEdits { id, edits } if id == list && screen.rust_rows.is_some() => {
-               let ids = apply_edits(screen.rust_rows.as_deref().unwrap_or_default(), &edits);
-               let search = screen.search;
+            Op::ChildEdits { id, edits } if id == list && screen.rows.is_some() => {
+               let rows = screen.rows.as_ref().expect("checked by the guard");
+               let ids = apply_edits(&rows.rust, &edits);
+               let search = rows.search;
                self.list_changed(ids, search, &mut out);
                changed = true;
             },
@@ -215,9 +309,9 @@ impl Settings {
                changed |= self.navigator_changed(original, ids, &mut out);
             },
             Op::ChildEdits { id, edits }
-               if Some(id) == navigator && screen.rust_pages.is_some() =>
+               if Some(id) == navigator && screen.rust_pages().is_some() =>
             {
-               let ids = apply_edits(screen.rust_pages.as_deref().unwrap_or_default(), &edits);
+               let ids = apply_edits(screen.rust_pages().unwrap_or_default(), &edits);
                changed |= self.navigator_changed(Op::ChildEdits { id, edits }, ids, &mut out);
             },
             Op::Delete { mut ids }
@@ -227,10 +321,13 @@ impl Settings {
                // Java's delete does not recurse, so phoenix's nodes are listed
                // here.
                let screen = self.screen.take().expect("checked above");
+               if !screen.stack.is_empty() {
+                  phoenix_runtime::offer_pending_restart();
+               }
                let ours = screen
-                  .entry
+                  .rows
                   .into_iter()
-                  .flat_map(|entry| entry.ids)
+                  .flat_map(|rows| rows.entry.ids)
                   .chain(screen.stack.into_iter().flat_map(|page| page.ids))
                   .collect::<Vec<i32>>();
                self.forget(&ours);
@@ -300,41 +397,43 @@ impl Settings {
             .map(|(_, props)| (*props).clone());
          self.screen = Some(Screen {
             list,
-            rust_rows: None,
-            search: None,
-            navigator,
-            rust_pages: None,
+            rows: None,
+            navigator: navigator.map(|id| {
+               Navigator {
+                  id,
+                  rust_pages: None,
+               }
+            }),
             header,
-            entry: None,
             stack: Vec::new(),
          });
       }
    }
 
    fn list_changed(&mut self, ids: Vec<i32>, search: Option<i32>, out: &mut Vec<Op>) {
-      if self
-         .screen
-         .as_ref()
-         .is_some_and(|screen| screen.entry.is_none())
-      {
+      let Some(known) = self.screen.as_mut().map(|screen| screen.rows.take()) else {
+         return;
+      };
+      let mut rows = known.unwrap_or_else(|| {
          let (entry, ops) = self.entry_ops();
          out.extend(ops);
-         if let Some(screen) = &mut self.screen {
-            screen.entry = Some(entry);
+         Rows {
+            rust: Vec::new(),
+            search: None,
+            entry,
          }
+      });
+      if rows.search.is_none() {
+         rows.search = search;
       }
+      let at = usize::from(rows.search.is_some() && ids.first() == rows.search.as_ref());
+      let mut with_entry = ids.clone();
+      with_entry.insert(at, rows.entry.root);
+      rows.rust = ids;
       let Some(screen) = &mut self.screen else {
          return;
       };
-      if screen.search.is_none() {
-         screen.search = search;
-      }
-      let at = usize::from(screen.search.is_some() && ids.first() == screen.search.as_ref());
-      let mut with_entry = ids.clone();
-      if let Some(entry) = &screen.entry {
-         with_entry.insert(at, entry.root);
-      }
-      screen.rust_rows = Some(ids);
+      screen.rows = Some(rows);
       out.push(Op::Children {
          id:  screen.list,
          ids: with_entry,
@@ -348,16 +447,27 @@ impl Settings {
          out.push(original);
          return false;
       };
-      let (Some(navigator), false) = (screen.navigator, screen.stack.is_empty()) else {
-         screen.rust_pages = Some(ids);
+      let Some(navigator) = &mut screen.navigator else {
          out.push(original);
          return false;
       };
+      if screen.stack.is_empty() {
+         let first = navigator.rust_pages.is_none();
+         navigator.rust_pages = Some(ids);
+         out.push(original);
+         #[cfg(target_os = "android")]
+         if first && crate::discord_update::take_open_page() {
+            super::open_discord_update();
+         }
+         #[cfg(not(target_os = "android"))]
+         let _ = first;
+         return false;
+      }
       let mut all = ids.clone();
       all.extend(screen.stack.iter().map(|page| page.root));
-      screen.rust_pages = Some(ids);
+      navigator.rust_pages = Some(ids);
       out.push(Op::Children {
-         id:  navigator,
+         id:  navigator.id,
          ids: all,
       });
       true

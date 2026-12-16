@@ -6,7 +6,10 @@
 //! since `/eval` runs with the Discord session.
 
 use std::{
-   collections::VecDeque,
+   collections::{
+      HashMap,
+      VecDeque,
+   },
    io::{
       BufRead,
       BufReader,
@@ -22,15 +25,21 @@ use std::{
    sync::{
       LazyLock,
       Mutex,
+      MutexGuard,
       OnceLock,
       PoisonError,
       atomic::{
-         AtomicBool,
+         AtomicU8,
+         AtomicU64,
          Ordering,
       },
    },
    thread,
-   time::Duration,
+   time::{
+      Duration,
+      SystemTime,
+      UNIX_EPOCH,
+   },
 };
 
 use serde::{
@@ -42,6 +51,7 @@ use serde_json::value::RawValue;
 use crate::{
    Chosen,
    Control,
+   MountSlot,
    PluginInfo,
    Setting,
    update::{
@@ -55,15 +65,32 @@ pub const ADDR: &str = "127.0.0.1:4242";
 const MAX_BODY: usize = 4 << 20;
 const MAX_EVENTS_LOG: usize = 256;
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static RUNNING: AtomicBool = AtomicBool::new(false);
-static BOUND_ADDR: OnceLock<String> = OnceLock::new();
+static SHELL: Mutex<Shell> = Mutex::new(Shell::Off);
+/// [`Shell::bits`] of `SHELL`, which only [`enter`] stores. Trace producers
+/// read it on every event, so the path that records nothing takes no lock.
+static BITS: AtomicU8 = AtomicU8::new(0);
+/// The user's switch is on.
+const ON: u8 = 1;
+/// The listener thread is up.
+const BOUND: u8 = 2;
+
 static EVENTS: Ring = Ring::new(MAX_EVENTS_LOG);
 
 /// The last entries of a debug log, as JSON.
 pub struct Ring {
    entries: LazyLock<Mutex<VecDeque<Box<RawValue>>>>,
    max:     usize,
+   next:    AtomicU64,
+}
+
+/// A [`Ring`] entry with what tells it apart from an identical one: its
+/// place in the ring's order and the Unix time in milliseconds it came in.
+#[derive(Serialize)]
+struct Stamped<'a, T> {
+   id:    u64,
+   time:  u64,
+   #[serde(flatten)]
+   entry: &'a T,
 }
 
 impl Ring {
@@ -72,16 +99,24 @@ impl Ring {
       Self {
          entries: LazyLock::new(|| Mutex::new(VecDeque::new())),
          max,
+         next: AtomicU64::new(1),
       }
    }
 
-   /// Keeps `entry` when the debug shell is on, dropping the oldest past the
-   /// capacity.
+   /// Keeps `entry` while the debug shell listens, dropping the oldest past
+   /// the capacity.
    pub fn push(&self, entry: &impl Serialize) {
-      if !enabled() {
+      if !listening() {
          return;
       }
-      let entry = match serde_json::value::to_raw_value(entry) {
+      let time = SystemTime::now()
+         .duration_since(UNIX_EPOCH)
+         .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
+      let entry = match serde_json::value::to_raw_value(&Stamped {
+         id: self.next.fetch_add(1, Ordering::Relaxed),
+         time,
+         entry,
+      }) {
          Ok(entry) => entry,
          Err(err) => {
             log::warn!("remote: a debug entry did not serialize: {err}");
@@ -137,8 +172,13 @@ pub type Reply = (&'static str, &'static str, Vec<u8>);
 #[derive(Serialize)]
 #[serde(tag = "source", rename_all = "camelCase")]
 pub enum Trace<'a> {
-   /// A gateway event, by name and payload size.
-   Gateway { event: &'a str, bytes: usize },
+   /// A gateway event, by name, payload size and what it is about.
+   Gateway {
+      event: &'a str,
+      bytes: usize,
+      #[serde(flatten)]
+      about: About,
+   },
    /// One of Discord's own API requests.
    Http {
       method: &'a str,
@@ -147,7 +187,51 @@ pub enum Trace<'a> {
    },
 }
 
-/// Records `trace` into the debug event log when the debug shell is on.
+/// What a gateway event is about: the ids at the top of its payload, and of
+/// the user or author it carries, and a presence's status. Never text a
+/// person wrote or a name, so it fits a [`Trace`].
+#[derive(Default, PartialEq, Eq, Debug, Serialize)]
+pub struct About {
+   #[serde(skip_serializing_if = "Option::is_none")]
+   guild:   Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   channel: Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   user:    Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   message: Option<String>,
+   /// The payload's own `id`, which names the message, role, channel or
+   /// whatever else the event is about. Not `id`, which is the entry's.
+   #[serde(skip_serializing_if = "Option::is_none")]
+   object:  Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   status:  Option<String>,
+}
+
+impl About {
+   /// Reads `payload`'s top level, leaving out what does not parse.
+   #[must_use]
+   pub fn of(payload: &str) -> Self {
+      let Ok(top) = serde_json::from_str::<HashMap<&str, &RawValue>>(payload) else {
+         return Self::default();
+      };
+      let text = |key: &str| top.get(key).and_then(|raw| serde_json::from_str(raw.get()).ok());
+      let id_in = |key: &str| {
+         let object: HashMap<&str, &RawValue> = serde_json::from_str(top.get(key)?.get()).ok()?;
+         serde_json::from_str(object.get("id")?.get()).ok()
+      };
+      Self {
+         guild:   text("guild_id"),
+         channel: text("channel_id"),
+         user:    text("user_id").or_else(|| id_in("author")).or_else(|| id_in("user")),
+         message: text("message_id"),
+         object:  text("id"),
+         status:  text("status"),
+      }
+   }
+}
+
+/// Records `trace` into the debug event log while the debug shell listens.
 pub fn record(trace: &impl Serialize) {
    EVENTS.push(trace);
 }
@@ -157,19 +241,86 @@ pub fn clear_events() {
    EVENTS.clear();
 }
 
-#[must_use]
-pub fn enabled() -> bool {
-   ENABLED.load(Ordering::Relaxed)
+/// The user's switch and the listener thread together. `Armed` is on without a
+/// listener, `Stopping` is off with the listener thread still running. Only
+/// that thread leaves `Stopping`, so turning the shell back on before it
+/// notices keeps the same listener.
+enum Shell {
+   Off,
+   Armed,
+   Listening(SocketAddr),
+   Stopping(SocketAddr),
 }
 
+impl Shell {
+   const fn bits(&self) -> u8 {
+      match self {
+         Self::Off => 0,
+         Self::Armed => ON,
+         Self::Listening(_) => ON | BOUND,
+         Self::Stopping(_) => BOUND,
+      }
+   }
+}
+
+fn shell() -> MutexGuard<'static, Shell> {
+   SHELL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Moves the shell to `next`. Every change of state goes through here, so
+/// [`enabled`] and [`listening`] never disagree with it.
+fn enter(state: &mut Shell, next: Shell) {
+   BITS.store(next.bits(), Ordering::Relaxed);
+   *state = next;
+}
+
+/// Whether the user's switch is on, with or without a listener.
+#[must_use]
+pub fn enabled() -> bool {
+   BITS.load(Ordering::Relaxed) & ON != 0
+}
+
+/// Whether the switch is on and a listener is up to read what is recorded.
+///
+/// Producers record on this and not on [`enabled`]: desktop restores the
+/// saved switch at every start and listens only once `DevTools` opens. A
+/// phone binds at launch whenever the switch is on, so there the switch
+/// alone counts and what plugins do while starting is still recorded.
+#[must_use]
+pub fn listening() -> bool {
+   let bits = BITS.load(Ordering::Relaxed);
+   if cfg!(any(target_os = "android", target_os = "ios")) {
+      bits & ON != 0
+   } else {
+      bits == ON | BOUND
+   }
+}
+
+/// Flips the switch without starting a listener.
 pub fn set_flag(on: bool) {
-   ENABLED.store(on, Ordering::Relaxed);
+   let mut state = shell();
+   let next = match (on, &*state) {
+      (true, Shell::Off | Shell::Armed) => Shell::Armed,
+      (true, Shell::Listening(addr) | Shell::Stopping(addr)) => Shell::Listening(*addr),
+      (false, Shell::Off | Shell::Armed) => Shell::Off,
+      (false, Shell::Listening(addr) | Shell::Stopping(addr)) => Shell::Stopping(*addr),
+   };
+   enter(&mut state, next);
+   drop(state);
+   if !on {
+      crate::traffic::clear();
+   }
 }
 
 pub fn set_enabled(on: bool) {
-   ENABLED.store(on, Ordering::Relaxed);
-   if on {
-      ensure_started();
+   set_flag(on);
+   ensure_started();
+}
+
+fn bound() -> Option<SocketAddr> {
+   match *shell() {
+      Shell::Listening(addr) | Shell::Stopping(addr) => Some(addr),
+      Shell::Off | Shell::Armed => None,
    }
 }
 
@@ -203,10 +354,7 @@ fn write_token_file() {
    let (Some(token), Some(token_file)) = (TOKEN.get(), TOKEN_FILE.get()) else {
       return;
    };
-   let owns_port = BOUND_ADDR
-      .get()
-      .and_then(|addr| addr.parse::<SocketAddr>().ok())
-      .is_some_and(|addr| addr.port() == SHELL_PORT);
+   let owns_port = bound().is_some_and(|addr| addr.port() == SHELL_PORT);
    if !owns_port {
       return;
    }
@@ -230,7 +378,10 @@ fn write_token_file() {
 /// The dashboard's URL, with the token when one is required.
 #[must_use]
 pub fn dashboard_url() -> String {
-   let url = format!("http://{}/ui", bound_addr());
+   let url = bound().map_or_else(
+      || format!("http://{ADDR}/ui"),
+      |addr| format!("http://{addr}/ui"),
+   );
    match TOKEN.get() {
       Some(token) => format!("{url}?token={token}"),
       None => url,
@@ -238,7 +389,8 @@ pub fn dashboard_url() -> String {
 }
 
 /// 128 bits from std's OS-seeded `SipHash` keys, so no RNG crate is needed.
-fn random_token() -> String {
+#[must_use]
+pub fn random_token() -> String {
    use std::{
       fmt::Write as _,
       hash::{
@@ -285,13 +437,6 @@ fn token_given(req: &Request, token: &str) -> (bool, bool) {
    (in_query || elsewhere, in_query)
 }
 
-/// Returns the actual bound `host:port` of the localhost server, falling back
-/// to [`ADDR`] if not started yet.
-#[must_use]
-pub fn bound_addr() -> &'static str {
-   BOUND_ADDR.get().map_or(ADDR, String::as_str)
-}
-
 fn bind_localhost() -> std::io::Result<(TcpListener, SocketAddr)> {
    for port in SHELL_PORT..=SHELL_PORT + 10 {
       if let Ok(listener) = TcpListener::bind(("127.0.0.1", port))
@@ -306,28 +451,31 @@ fn bind_localhost() -> std::io::Result<(TcpListener, SocketAddr)> {
 }
 
 pub fn ensure_started() {
-   if !enabled() {
-      return;
-   }
-   if RUNNING.swap(true, Ordering::AcqRel) {
+   let mut state = shell();
+   if !matches!(*state, Shell::Armed) {
       return;
    }
    let (listener, addr) = match bind_localhost() {
       Ok(bound) => bound,
       Err(err) => {
          log::error!("remote shell: bind 127.0.0.1 failed: {err}");
-         RUNNING.store(false, Ordering::Release);
          return;
       },
    };
-   let addr_str = addr.to_string();
-   let _ = BOUND_ADDR.set(addr_str.clone());
+   enter(&mut state, Shell::Listening(addr));
+   drop(state);
    write_token_file();
    let _ = listener.set_nonblocking(true);
-   log::info!("debug shell listening on http://{addr_str}");
+   log::info!("debug shell listening on http://{addr}");
 
    thread::spawn(move || {
-      while enabled() {
+      loop {
+         let mut state = shell();
+         if matches!(*state, Shell::Stopping(_)) {
+            enter(&mut state, Shell::Off);
+            break;
+         }
+         drop(state);
          match listener.accept() {
             Ok((stream, _)) => {
                thread::spawn(move || handle(stream));
@@ -342,7 +490,6 @@ pub fn ensure_started() {
          }
       }
       log::info!("remote shell stopped");
-      RUNNING.store(false, Ordering::Release);
    });
 }
 
@@ -523,7 +670,7 @@ fn read_request(stream: &TcpStream) -> std::io::Result<Request> {
 
 /// Percent-decodes a URI component. A `%` not followed by two hex digits stays
 /// as it is.
-fn percent_decode(raw: &str) -> String {
+pub(crate) fn percent_decode(raw: &str) -> String {
    let bytes = raw.as_bytes();
    let mut out = Vec::with_capacity(bytes.len());
    let mut at = 0;
@@ -615,9 +762,15 @@ fn dispatch(req: &Request) -> Reply {
             Err(message) => err("500 Internal Server Error", &message),
          }
       },
+      ("POST", "/complete") => complete(body),
       ("GET", "/events") => EVENTS.recent(query, 50),
+      ("GET", "/http") => crate::traffic::list(),
+      _ if method == "GET" && path.starts_with("/http/") => {
+         crate::traffic::entry(&path["/http/".len()..])
+      },
       ("POST", "/clear") => {
          clear_events();
+         crate::traffic::clear();
          ok_json(&Done::Cleared)
       },
       ("GET", "/update") => update_state(),
@@ -643,12 +796,35 @@ fn dispatch(req: &Request) -> Reply {
             "endpoints: GET /status, GET /plugins, POST /plugins/reload-all, GET|PUT|DELETE \
              /plugins/<name>, POST /plugins/<name>/{{reload,enable,disable,setting,press}}, GET \
              /catalog, POST /catalog/{{refresh,install}}, GET /update, POST \
-             /update/{{check,apply}}, POST /eval, GET /logs, GET /events[?match=&limit=], POST \
-             /clear{routes}"
+             /update/{{check,apply}}, POST /eval, POST /complete, GET /logs, GET /events[?match=&limit=], GET \
+             /http[/<id>], POST /clear{routes}"
          );
          err("404 Not Found", &help)
       },
    }
+}
+
+/// The property names of `body`, a dotted path like `phoenix.discord` (the
+/// globals when empty), as a JSON array for the console's completions. It
+/// runs on every keystroke, so it stays out of the log and takes nothing but
+/// a plain path.
+fn complete(body: &[u8]) -> Reply {
+   let path = std::str::from_utf8(body).unwrap_or_default().trim();
+   let name = |part: &str| {
+      part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$')
+         && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+   };
+   if !path.is_empty() && !path.split('.').all(name) {
+      return err("400 Bad Request", "completions take a dotted path");
+   }
+   let base = if path.is_empty() { "globalThis" } else { path };
+   let code = format!(
+      "(() => {{ const names = new Set(); for (let at = {base}; at != null; at =        Object.getPrototypeOf(at)) for (const name of Object.getOwnPropertyNames(at))        names.add(name); return JSON.stringify([...names]); }})()"
+   );
+   let names = crate::engine()
+      .and_then(|engine| engine.evaluate(&code).ok())
+      .unwrap_or_else(|| "[]".to_owned());
+   ("200 OK", "application/json", names.into_bytes())
 }
 
 #[derive(Serialize)]
@@ -664,12 +840,20 @@ struct Status<'a> {
 struct PluginJson<'a> {
    name:        &'a str,
    enabled:     bool,
+   supported:   bool,
    installed:   bool,
    error:       Option<&'a str>,
    version:     Option<&'a str>,
    author:      Option<&'a str>,
    description: Option<&'a str>,
    settings:    Vec<SettingJson<'a>>,
+   permissions: Vec<GrantJson>,
+}
+
+#[derive(Serialize)]
+struct GrantJson {
+   label: &'static str,
+   value: String,
 }
 
 #[derive(Serialize)]
@@ -694,10 +878,21 @@ enum ControlJson<'a> {
       value:   &'a str,
       options: Vec<ChoiceJson<'a>>,
    },
+   Multiselect {
+      value:   &'a [String],
+      options: Vec<ChoiceJson<'a>>,
+   },
    Number {
       value: f64,
    },
    Button,
+   Notice {
+      danger: bool,
+   },
+   Shortcut {
+      value:   &'a str,
+      default: &'a str,
+   },
 }
 
 #[derive(Serialize)]
@@ -709,6 +904,18 @@ struct SettingJson<'a> {
    multiline:   bool,
    #[serde(flatten)]
    control:     ControlJson<'a>,
+}
+
+fn choices_json(options: &[crate::Choice]) -> Vec<ChoiceJson<'_>> {
+   options
+      .iter()
+      .map(|choice| {
+         ChoiceJson {
+            value: &choice.value,
+            label: &choice.label,
+         }
+      })
+      .collect()
 }
 
 impl<'a> From<&'a Setting> for SettingJson<'a> {
@@ -724,19 +931,24 @@ impl<'a> From<&'a Setting> for SettingJson<'a> {
          Control::Select { options, chosen } => {
             ControlJson::Select {
                value:   chosen,
-               options: options
-                  .iter()
-                  .map(|choice| {
-                     ChoiceJson {
-                        value: &choice.value,
-                        label: &choice.label,
-                     }
-                  })
-                  .collect(),
+               options: choices_json(options),
+            }
+         },
+         Control::Multi { options, chosen } => {
+            ControlJson::Multiselect {
+               value:   chosen,
+               options: choices_json(options),
             }
          },
          Control::Number(value) => ControlJson::Number { value: *value },
          Control::Button => ControlJson::Button,
+         Control::Notice { danger } => ControlJson::Notice { danger: *danger },
+         Control::Shortcut { keys, default } => {
+            ControlJson::Shortcut {
+               value: keys,
+               default,
+            }
+         },
       };
       Self {
          key: &setting.key,
@@ -752,13 +964,24 @@ impl<'a> From<&'a PluginInfo> for PluginJson<'a> {
    fn from(plugin: &'a PluginInfo) -> Self {
       Self {
          name:        &plugin.name,
-         enabled:     plugin.enabled,
+         enabled:     plugin.state.is_on(),
+         supported:   plugin.state.supported(),
          installed:   plugin.installed,
-         error:       plugin.error.as_deref(),
+         error:       plugin.state.error(),
          version:     plugin.header.version.as_deref(),
          author:      plugin.header.author.as_deref(),
          description: plugin.header.description.as_deref(),
          settings:    plugin.settings.iter().map(SettingJson::from).collect(),
+         permissions: plugin
+            .permissions
+            .iter()
+            .map(|grant| {
+               GrantJson {
+                  label: grant.label(),
+                  value: grant.to_string(),
+               }
+            })
+            .collect(),
       }
    }
 }
@@ -772,11 +995,13 @@ pub enum Done<'a> {
    Staff(bool),
    Installed(&'a str),
    Uninstalled(&'a str),
+   Restored(&'a str),
    Reloaded(&'a str),
    Enabled(&'a str),
    Disabled(&'a str),
    Saved(&'a str),
    Pressed(&'a str),
+   Button(MountSlot),
 }
 
 fn update_state() -> Reply {
@@ -807,6 +1032,36 @@ fn update_state() -> Reply {
    })
 }
 
+/// Installs a JS bundle, or a wasm component by its magic bytes.
+fn install(name: &str, body: &[u8]) -> Reply {
+   let saved = if body.starts_with(crate::WASM_MAGIC) {
+      crate::save_wasm(name, body)
+   } else {
+      save_js(name, body)
+   };
+   match saved {
+      Ok(()) => {
+         crate::refresh_settings();
+         ok_json(&Done::Installed(name))
+      },
+      Err(message @ crate::Error::PluginStart { .. }) => {
+         err("422 Unprocessable Entity", &message.to_string())
+      },
+      Err(message @ crate::Error::Wasm(_)) => err("422 Unprocessable Entity", &message.to_string()),
+      Err(crate::Error::NotUtf8 { .. }) => err("400 Bad Request", "plugin source must be UTF-8"),
+      Err(message) => err("500 Internal Server Error", &message.to_string()),
+   }
+}
+
+fn save_js(name: &str, body: &[u8]) -> Result<(), crate::Error> {
+   let source = String::from_utf8(body.to_vec()).map_err(|_| {
+      crate::Error::NotUtf8 {
+         url: name.to_owned(),
+      }
+   })?;
+   crate::save_source(name, source)
+}
+
 fn plugin_route(method: &str, rest: &str, body: &[u8]) -> Reply {
    let (raw_name, action) = rest
       .split_once('/')
@@ -833,23 +1088,15 @@ fn plugin_route(method: &str, rest: &str, body: &[u8]) -> Reply {
             },
          )
       },
-      ("PUT" | "POST", None) => {
-         let Ok(source) = String::from_utf8(body.to_vec()) else {
-            return err("400 Bad Request", "plugin source must be UTF-8");
-         };
-         match crate::save_source(name, source) {
-            Ok(()) => {
-               crate::refresh_settings();
-               ok_json(&Done::Installed(name))
-            },
-            Err(message) => err("500 Internal Server Error", &message.to_string()),
-         }
-      },
+      ("PUT" | "POST", None) => install(name, body),
       ("DELETE", None) => {
          match crate::uninstall(name) {
-            Ok(()) => {
+            Ok(outcome) => {
                crate::refresh_settings();
-               ok_json(&Done::Uninstalled(name))
+               ok_json(&match outcome {
+                  crate::Uninstalled::Removed => Done::Uninstalled(name),
+                  crate::Uninstalled::RestoredBundled => Done::Restored(name),
+               })
             },
             Err(message) => err("500 Internal Server Error", &message.to_string()),
          }
@@ -859,15 +1106,21 @@ fn plugin_route(method: &str, rest: &str, body: &[u8]) -> Reply {
          crate::refresh_settings();
          ok_json(&Done::Reloaded(name))
       },
-      ("POST", Some("enable")) => {
-         crate::set_enabled(name, true);
+      ("POST", Some(action @ ("enable" | "disable"))) => {
+         let enabled = action == "enable";
+         if let Err(error) = crate::try_set_enabled(name, enabled) {
+            let status = match error {
+               crate::ToggleError::Missing => "404 Not Found",
+               crate::ToggleError::Unsupported => "409 Conflict",
+            };
+            return err(status, &error.to_string());
+         }
          crate::refresh_settings();
-         ok_json(&Done::Enabled(name))
-      },
-      ("POST", Some("disable")) => {
-         crate::set_enabled(name, false);
-         crate::refresh_settings();
-         ok_json(&Done::Disabled(name))
+         ok_json(&if enabled {
+            Done::Enabled(name)
+         } else {
+            Done::Disabled(name)
+         })
       },
       ("POST", Some("setting")) => {
          #[derive(Deserialize)]
@@ -892,6 +1145,20 @@ fn plugin_route(method: &str, rest: &str, body: &[u8]) -> Reply {
          };
          crate::press(name, &req.key);
          ok_json(&Done::Pressed(&req.key))
+      },
+      ("GET", Some("buttons")) => ok_json(&crate::wasm_slots(name)),
+      ("POST", Some("buttons")) => {
+         #[derive(Deserialize)]
+         struct ButtonRequest {
+            slot: MountSlot,
+         }
+         let Ok(req) = serde_json::from_slice::<ButtonRequest>(body) else {
+            return err("400 Bad Request", "expected JSON {slot}");
+         };
+         if !crate::wasm_slot_press(name, req.slot) {
+            return err("404 Not Found", "the plugin has no button in that slot");
+         }
+         ok_json(&Done::Button(req.slot))
       },
       _ => err("404 Not Found", "unknown plugin route"),
    }
@@ -937,7 +1204,7 @@ fn catalog_install(body: &[u8]) -> Reply {
    match outcome {
       Ok(installed) => {
          crate::refresh_settings();
-         ok_json(&Done::Installed(&installed))
+         ok_json(&Done::Installed(&installed.name))
       },
       Err(message) => err("400 Bad Request", &message.to_string()),
    }
@@ -959,9 +1226,124 @@ pub fn err(status: &'static str, message: &str) -> Reply {
    )
 }
 
+/// The shell for tests, whose state is one per process while tests run in
+/// parallel.
+#[cfg(test)]
+pub(crate) mod testing {
+   use super::*;
+
+   static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+   /// Keeps other tests off the shell until dropped.
+   pub struct Held(#[expect(dead_code, reason = "held for its drop")] MutexGuard<'static, ()>);
+
+   /// Takes the shell switched off with nothing recorded, and leaves it so.
+   pub fn hold() -> Held {
+      let held = Held(ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner));
+      reset();
+      held
+   }
+
+   /// What [`ensure_started`] does once it has bound, with no socket behind
+   /// it: a test must not take the port of a client running on this machine.
+   pub fn listen() {
+      let mut state = shell();
+      if matches!(*state, Shell::Armed) {
+         enter(
+            &mut state,
+            Shell::Listening(SocketAddr::from(([127, 0, 0, 1], 0))),
+         );
+      }
+   }
+
+   // No listener thread runs here to leave `Stopping`, so switching off is
+   // not enough.
+   fn reset() {
+      enter(&mut shell(), Shell::Off);
+      clear_events();
+      crate::traffic::clear();
+   }
+
+   impl Drop for Held {
+      fn drop(&mut self) {
+         reset();
+      }
+   }
+}
+
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn records_only_while_listening() {
+      let _shell = testing::hold();
+      let request = |channel: &str| {
+         let url = format!("https://discord.com/api/v9/channels/{channel}/pins");
+         crate::discord::watch_logged("GET", &url, &[], b"", None).is_some()
+      };
+      let requests = || String::from_utf8(crate::traffic::list().2).unwrap();
+      let event = |name: &str| {
+         record(&Trace::Gateway {
+            event: name,
+            bytes: 0,
+            about: About::default(),
+         });
+         String::from_utf8(EVENTS.recent(&format!("match={name}"), 50).2)
+            .unwrap()
+            .contains(name)
+      };
+
+      set_flag(true);
+      assert!(enabled());
+      assert!(!request("armed"));
+      assert!(!requests().contains("/channels/armed/pins"));
+      assert!(!event("ARMED_PROBE"));
+
+      testing::listen();
+      assert!(enabled());
+      assert!(request("listening"));
+      assert!(requests().contains("/channels/listening/pins"));
+      assert!(event("LISTENING_PROBE"));
+      let newest: serde_json::Value = serde_json::from_slice(&EVENTS.recent("", 1).2).unwrap();
+      assert!(newest[0]["id"].as_u64().is_some() && newest[0]["time"].as_u64().is_some());
+
+      set_flag(false);
+      assert!(!enabled());
+      assert!(!requests().contains("/channels/listening/pins"));
+      assert!(!request("stopping"));
+      assert!(!event("STOPPING_PROBE"));
+
+      set_flag(true);
+      assert!(request("again"));
+      assert!(requests().contains("/channels/again/pins"));
+      assert!(event("AGAIN_PROBE"));
+   }
+
+   #[test]
+   fn tells_what_an_event_is_about_without_its_text() {
+      let message = r#"{"id":"30","channel_id":"20","guild_id":"10","content":"secret","author":{"id":"40","username":"someone"}}"#;
+      assert_eq!(About::of(message), About {
+         guild: Some("10".into()),
+         channel: Some("20".into()),
+         user: Some("40".into()),
+         object: Some("30".into()),
+         ..About::default()
+      });
+      let presence = r#"{"user":{"id":"40"},"status":"idle","activities":[]}"#;
+      assert_eq!(About::of(presence), About {
+         user: Some("40".into()),
+         status: Some("idle".into()),
+         ..About::default()
+      });
+      // A status that is not text, and a payload that is not an object.
+      assert_eq!(About::of(r#"{"status":{"x":1},"user_id":"40"}"#), About {
+         user: Some("40".into()),
+         ..About::default()
+      });
+      assert_eq!(About::of("[1]"), About::default());
+      assert_eq!(About::of("not json"), About::default());
+   }
 
    #[test]
    fn validates_loopback_hosts_and_origins() {

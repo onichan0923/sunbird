@@ -3,12 +3,10 @@
 use phoenix_runtime::{
    Control,
    PluginInfo,
+   PluginState,
 };
-use phoenix_ui_mobile::Prop;
-use phoenix_wire::Value;
 
 use crate::settings::{
-   COLOR_ERROR,
    Field,
    ICON_CONSOLE,
    ICON_PLUGIN,
@@ -18,6 +16,8 @@ use crate::settings::{
    rows::{
       InputKind,
       button_row,
+      danger,
+      notice_section,
       section,
       select_row,
       switch_row,
@@ -28,56 +28,54 @@ use crate::settings::{
 };
 
 pub fn plugin_sections(index: usize, plugin: &PluginInfo) -> Vec<Tree> {
-   let subtitle = plugin
-      .error
-      .as_deref()
-      .map(|error| format!("Failed: {error}"));
-   let status = match (&plugin.error, plugin.enabled) {
-      (Some(_), _) => "failed",
-      (None, true) => "running",
-      (None, false) => "off",
+   let (subtitle, status) = match &plugin.state {
+      PluginState::Unsupported { .. } => (None, "Unsupported"),
+      PluginState::Failed(error) => (Some(format!("Failed: {error}")), "failed"),
+      PluginState::On => (None, "running"),
+      PluginState::Off => (None, "off"),
    };
    let (rows, fields) = setting_controls(index, plugin);
-   let mut sections = vec![section("", vec![switch_row(
-      Some(ICON_PLUGIN),
-      "Enabled",
-      subtitle.as_deref(),
-      plugin.enabled,
-      Press::Toggle(index),
-      Press::Toggle(index),
-   )])];
+   let switch = if plugin.state.supported() {
+      switch_row(
+         Some(ICON_PLUGIN),
+         "Enabled",
+         subtitle.as_deref(),
+         plugin.state.is_on(),
+         Press::Toggle(index),
+         Press::Toggle(index),
+      )
+   } else {
+      value_row("Enabled", "Unsupported")
+   };
+   let mut sections = vec![section("", vec![switch])];
    if !rows.is_empty() {
       sections.push(section("Settings", rows));
    }
    sections.extend(fields);
-   let mut actions = vec![
-      button_row(
+   // A wasm plugin is a compiled binary, with no source to edit.
+   let mut actions = Vec::new();
+   if !phoenix_runtime::runs_wasm(&plugin.name) {
+      actions.push(button_row(
          "Edit code",
          ICON_CONSOLE,
          Some(Press::EditCode(index)),
          true,
-      ),
-      button_row("Reload", ICON_RELOAD, Some(Press::Reload(index)), false),
-   ];
+      ));
+   }
+   if plugin.state.supported() {
+      actions.push(button_row("Reload", ICON_RELOAD, Some(Press::Reload(index)), false));
+   }
    if plugin.installed {
-      let mut uninstall = button_row(
+      actions.push(danger(button_row(
          "Uninstall",
          ICON_UNINSTALL,
          Some(Press::Uninstall(index)),
          false,
-      );
-      // `root > row > [icon, label]`, both in the danger color.
-      if let Some(row) = uninstall.kids.first_mut() {
-         if let Some(icon) = row.kids.get_mut(0) {
-            icon.set(Prop::TINT, Some(Value::I64(COLOR_ERROR)));
-         }
-         if let Some(label) = row.kids.get_mut(1) {
-            label.set(Prop::COLOR, Some(Value::I64(COLOR_ERROR)));
-         }
-      }
-      actions.push(uninstall);
+      )));
    }
-   sections.push(section("", actions));
+   if !actions.is_empty() {
+      sections.push(section("", actions));
+   }
    let mut info = vec![value_row("Name", &plugin.name)];
    for (label, value) in [
       ("Version", &plugin.header.version),
@@ -88,6 +86,16 @@ pub fn plugin_sections(index: usize, plugin: &PluginInfo) -> Vec<Tree> {
       }
    }
    info.push(value_row("Status", status));
+   let permissions = if plugin.permissions.is_empty() {
+      vec![value_row("Reaches", "its own settings and storage only")]
+   } else {
+      plugin
+         .permissions
+         .iter()
+         .map(|permission| value_row(permission.label(), permission.summary()))
+         .collect()
+   };
+   sections.push(section("Permissions", permissions));
    sections.push(section("Info", info));
    sections
 }
@@ -126,6 +134,15 @@ fn setting_controls(index: usize, plugin: &PluginInfo) -> (Vec<Tree>, Vec<Tree>)
             }
             rows.push(row);
          },
+         Control::Notice { danger } => {
+            fields.push(notice_section(
+               &setting.title,
+               description.unwrap_or(""),
+               *danger,
+            ));
+         },
+         // The runtime lists no shortcuts on phones.
+         Control::Shortcut { .. } => {},
          Control::Text(current) => fields.push(field(current, InputKind::Text)),
          Control::Secret(current) => fields.push(field(current, InputKind::Secret)),
          Control::Number(number) => fields.push(field(&number.to_string(), InputKind::Number)),
@@ -136,6 +153,19 @@ fn setting_controls(index: usize, plugin: &PluginInfo) -> (Vec<Tree>, Vec<Tree>)
                   select_row(
                      &choice.label,
                      choice.value == *chosen,
+                     Press::Choose(index, at, option),
+                  )
+               })
+               .collect();
+            fields.push(section(&setting.title, rows));
+         },
+         Control::Multi { options, chosen } => {
+            let rows = (0..)
+               .zip(options)
+               .map(|(option, choice)| {
+                  select_row(
+                     &choice.label,
+                     chosen.contains(&choice.value),
                      Press::Choose(index, at, option),
                   )
                })

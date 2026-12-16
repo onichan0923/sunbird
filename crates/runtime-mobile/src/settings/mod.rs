@@ -8,13 +8,17 @@
 
 mod actions;
 mod batch;
+mod cards;
 mod code;
 mod console;
 mod pages;
 mod plugin;
 mod render;
 mod rows;
+pub mod theme;
+mod themes;
 mod tree;
+#[cfg(target_os = "android")] mod updater;
 
 use std::{
    collections::{
@@ -65,6 +69,8 @@ use crate::{
    },
 };
 
+pub use rows::is_radius;
+
 const FIRST_ID: i32 = 0x5000_0000;
 /// The host drops motion slots at or above 65536, and Rust counts its own up
 /// from 0, so phoenix takes them downward from the top.
@@ -72,23 +78,12 @@ const SLOT_END: i32 = 1 << 16;
 /// The Settings row and the page it opens.
 const TITLE: &str = "Sunbird";
 const ICON_PLUGIN: &str = "res://ic_mana_puzzle_piece_plus";
-const ICON_CHECK: &str = "res://ic_mana_checkmark_large";
+pub const ICON_CHECK: &str = "res://ic_mana_checkmark_large";
 const ICON_RELOAD: &str = "res://ic_mana_puzzle_piece_retry";
 const ICON_UNINSTALL: &str = "res://ic_mana_puzzle_piece_minus";
 const ICON_CONSOLE: &str = "res://ic_mana_angle_brackets";
 const ICON_FILE: &str = "res://ic_mana_image_file_up";
-/// Text colors, ARGB, for Discord's dark theme.
-const COLOR_TEXT: i64 = 0xFFF6_F6F7;
-const COLOR_MUTED: i64 = 0xFF94_9BA4;
-const COLOR_WARN: i64 = 0xFFF0_B232;
-const COLOR_ERROR: i64 = 0xFFF2_3F42;
-const COLOR_ACCENT: i64 = 0xFF79_C0FF;
-const COLOR_TAG: i64 = 0xFFD2_A8FF;
-const COLOR_STRING: i64 = 0xFF7E_E787;
-const COLOR_KEYWORD: i64 = 0xFFFF_7B72;
-const COLOR_NUMBER: i64 = 0xFF79_C0FF;
-const COLOR_COMMENT: i64 = 0xFF8B_949E;
-
+const ICON_THEMES: &str = "res://ic_mana_paintbrush_thick";
 /// Plugins are named by their index in [`phoenix_runtime::plugins`] as of the
 /// last render, which every install follows with a fresh one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,12 +106,34 @@ enum Press {
    Setting(usize, usize),
    /// Option `option` of a plugin's select setting.
    Choose(usize, usize, usize),
+   /// Asks the site for Sunbird and plugin updates, and on Android for a
+   /// newer Discord.
+   CheckUpdates,
    /// Apply the pending update in-app (OTA plugins / APK self-updater).
    ApplyUpdate,
    /// The site, to get the update [`crate::update`] found.
    OpenSite,
+   /// The page that updates Discord itself, and starting that update.
+   OpenDiscordUpdate,
+   StartDiscordUpdate,
+   /// A progress bar's track, which reports its width for its fill's spring.
+   Measure,
+   OpenThemes,
+   /// A theme's page, by its index in [`crate::themes::looks::list`].
+   OpenTheme(usize),
+   /// Shows a theme by the same index, or Discord's colors when it is showing.
+   ToggleTheme(usize),
+   DeleteTheme(usize),
+   /// A press on `@param` `at` of theme `theme`, by their indexes in the list
+   /// and its params: its switch, or option `option` of its select.
+   ThemeParam(usize, usize, usize),
+   PickTheme,
    ToggleStaff,
    ToggleRemoteShell,
+   /// Switches between the stable and prerelease update channels.
+   ToggleChannel,
+   /// Whether the install page leaves out the plugins that are already on.
+   ToggleHideInstalled,
    Back,
 }
 
@@ -127,6 +144,9 @@ enum PageKind {
    Install,
    Plugin(usize),
    Code(usize),
+   DiscordUpdate,
+   Themes,
+   Theme(usize),
 }
 
 /// What the UI thread hands to the worker. UI ops must not be sent from the
@@ -138,16 +158,22 @@ enum Job {
    Draft(Field, String),
    Submit(Field),
    Log,
-   /// The file picker's answer.
+   /// The file picker's answer, for a plugin or a theme.
    Picked(crate::picker::Picked),
+   PickedTheme(crate::picker::Picked),
    /// Something the open pages show changed.
    Refresh,
+   /// Phoenix redrawn Settings for another light/dark theme.
+   ThemeChanged,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Field {
    Eval,
    Install,
+   ThemeUrl,
+   /// A number or color `@param`, indexed like [`Press::ThemeParam`].
+   ThemeParam(usize, usize),
    /// A text or number setting, indexed like [`Press::Setting`].
    Setting(usize, usize),
    /// A plugin's code, by its index in [`phoenix_runtime::plugins`].
@@ -180,16 +206,34 @@ struct Page {
 
 /// The open Settings screen and what phoenix added to it.
 struct Screen {
-   list:       i32,
-   /// Rust's own rows in the list and pages on the navigator, kept current
-   /// from its batches.
-   rust_rows:  Option<Vec<i32>>,
-   search:     Option<i32>,
-   navigator:  Option<i32>,
+   list:      i32,
+   rows:      Option<Rows>,
+   navigator: Option<Navigator>,
+   header:    Option<Props>,
+   stack:     Vec<Page>,
+}
+
+/// Rust's own rows in the list and pages on the navigator, kept current
+/// from its batches.
+struct Rows {
+   rust:   Vec<i32>,
+   search: Option<i32>,
+   entry:  Entry,
+}
+
+struct Navigator {
+   id:         i32,
    rust_pages: Option<Vec<i32>>,
-   header:     Option<Props>,
-   entry:      Option<Entry>,
-   stack:      Vec<Page>,
+}
+
+impl Screen {
+   fn navigator_id(&self) -> Option<i32> {
+      self.navigator.as_ref().map(|navigator| navigator.id)
+   }
+
+   fn rust_pages(&self) -> Option<&[i32]> {
+      self.navigator.as_ref()?.rust_pages.as_deref()
+   }
 }
 
 struct Settings {
@@ -209,6 +253,12 @@ struct Settings {
    force_seq:      i64,
    /// What the last install did, shown on the install page.
    install_status: Option<(String, i64)>,
+   /// What the last theme import or delete did, shown on the Themes page.
+   theme_status:   Option<(String, i64)>,
+   /// Site plugins downloading now, whose rows offer no button meanwhile.
+   installing:     Vec<String>,
+   /// Whether the install page leaves out the plugins that are already installed.
+   hide_installed: bool,
 }
 
 static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
@@ -228,6 +278,9 @@ static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
       log_rows:       HashMap::new(),
       force_seq:      1 << 40,
       install_status: None,
+      theme_status:   None,
+      installing:     Vec::new(),
+      hide_installed: false,
    })
 });
 
@@ -264,13 +317,32 @@ pub fn start() {
          act(&job);
          let plugins = matches!(
             job,
-            Job::Press(_) | Job::Submit(_) | Job::Picked(_) | Job::Refresh
+            Job::Press(_) | Job::Submit(_) | Job::Picked(_) | Job::PickedTheme(_) | Job::Refresh
          )
          .then(phoenix_runtime::plugins);
          let ops = {
             let mut state = settings();
             if let Some(plugins) = plugins {
+               let old = state
+                  .plugins
+                  .iter()
+                  .map(|plugin| plugin.name.clone())
+                  .collect::<Vec<_>>();
                state.plugins = plugins;
+               let names = state
+                  .plugins
+                  .iter()
+                  .map(|plugin| plugin.name.clone())
+                  .collect::<Vec<_>>();
+               state.drafts.retain(|field, _| {
+                  match *field {
+                     Field::Eval | Field::Install | Field::ThemeUrl | Field::ThemeParam(..) => true,
+                     Field::Setting(index, _) | Field::Code(index) => {
+                        old.get(index)
+                           .is_some_and(|name| names.get(index).is_some_and(|new| new == name))
+                     },
+                  }
+               });
             }
             let mut ops = state.run(job);
             if !state.motion.is_empty() {
@@ -285,7 +357,23 @@ pub fn start() {
          }
       }
    });
+   #[cfg(target_os = "android")]
+   thread::spawn(|| {
+      // Sunbird's banner first, since a banner replaces the one showing.
+      phoenix_runtime::update::check_and_notify();
+      crate::discord_update::check();
+   });
+   #[cfg(not(target_os = "android"))]
    phoenix_runtime::update::check();
+}
+
+/// Opens the Discord update page on the worker, over the main page.
+#[cfg(target_os = "android")]
+fn open_discord_update() {
+   if let Some(worker) = WORKER.get() {
+      let _ = worker.send(Job::Press(Press::OpenMain));
+      let _ = worker.send(Job::Press(Press::OpenDiscordUpdate));
+   }
 }
 
 /// Rebuilds the open pages, for state that changed outside them.
@@ -307,10 +395,19 @@ pub fn log_changed() {
    }
 }
 
-/// Hands the file picker's answer to the worker.
+/// Hands the file picker's answer for a plugin to the worker.
 pub fn picked(picked: crate::picker::Picked) {
+   send(Job::Picked(picked));
+}
+
+/// Hands the file picker's answer for a theme to the worker.
+pub fn picked_theme(picked: crate::picker::Picked) {
+   send(Job::PickedTheme(picked));
+}
+
+fn send(job: Job) {
    if let Some(worker) = WORKER.get()
-      && worker.send(Job::Picked(picked)).is_err()
+      && worker.send(job).is_err()
    {
       log::warn!("settings: the worker stopped");
    }

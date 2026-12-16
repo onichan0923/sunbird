@@ -17,7 +17,8 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
-use phoenix_sigs::desktop;
+use phoenix_runtime::IconSpec;
+use phoenix_sigs::locate::svg::asset_load;
 
 use crate::gpui;
 
@@ -64,7 +65,22 @@ pub fn register(svg: &str) -> Option<&'static str> {
    }
    let path = gpui::intern_str(&path);
    icons.insert(path, svg.as_bytes().into());
+   drop(icons);
    Some(path)
+}
+
+/// The asset path GPUI's `svg()` draws `icon` from: a plugin's SVG source
+/// filed by [`register`], or one of Discord's own `icons/<Name>.svg` Mana
+/// icons. URL icons have none.
+pub fn path(icon: &IconSpec) -> Option<&'static str> {
+   match icon {
+      IconSpec::Svg(svg) => register(svg),
+      IconSpec::Mana(name) => {
+         let name = crate::context_menu::mana_name(name)?;
+         ready().then(|| gpui::intern_str(&format!("icons/{name}.svg")))
+      },
+      IconSpec::Url(_) => None,
+   }
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -75,35 +91,32 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 /// Hooks Discord's asset loader during [`crate::prepare`], once
 /// [`gpui::locate_svg`] found the `Svg` builders.
-pub fn install(image: &Image<'static>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    if !gpui::svg_ready() {
       return;
    }
-   let load = match desktop::asset_load(image) {
+   gpui::locate_img(ix);
+   let found = crate::located::get("svg::asset_load", || asset_load(ix));
+   let load = match found {
       Ok(load) => load,
       Err(err) => {
          log::warn!("desktop icons: {err}, icons fall back to text");
          return;
       },
    };
-   let pro = desktop::Prologues::of(phoenix_hook::x86::Abi::of(image)).asset_load;
    // SAFETY: runs from `prepare` before Discord threads execute; `load_detour`
-   // has the loader's `(sret, path ptr, path len)` signature.
-   match unsafe {
-      image.hook_entry(
+   // has the loader's `(sret, path ptr, path len)` signature (adapted via
+   // `sret_callee`/`sret_caller` on arm64).
+   if let Some(orig) = unsafe {
+      crate::hook_sret::<AssetLoadFn>(
+         image,
          load,
-         pro.pattern,
-         pro.len,
          load_detour as *const () as usize,
+         "desktop icons: asset loader hook failed",
       )
    } {
-      Ok(trampoline) => {
-         // SAFETY: `trampoline` replays the prologue and jumps past it.
-         let orig = unsafe { std::mem::transmute::<usize, AssetLoadFn>(trampoline) };
-         let _ = ORIG_LOAD.set(orig);
-         log::info!("desktop icons: hooked the asset loader @ {load:#x}");
-      },
-      Err(err) => log::warn!("desktop icons: asset loader hook failed: {err}"),
+      let _ = ORIG_LOAD.set(orig);
+      log::info!("desktop icons: hooked the asset loader @ {load:#x}");
    }
 }
 
@@ -134,7 +147,7 @@ fn copy_icon(path: &str) -> Option<Loaded> {
       .unwrap_or_else(PoisonError::into_inner)
       .get(path)?
       .clone();
-   let ptr = gpui::discord_alloc(svg.len())?;
+   let ptr = gpui::host_alloc(svg.len().max(1), 1)?;
    // SAFETY: `ptr` holds `svg.len()` fresh bytes.
    unsafe { std::ptr::copy_nonoverlapping(svg.as_ptr(), ptr, svg.len()) };
    Some(Loaded {

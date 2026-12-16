@@ -1,8 +1,18 @@
-//! `phoenix.commands`, send interceptors and emoji picks.
+//! `phoenix.commands`, send interceptors and emoji and sticker picks.
 
-use phoenix_runtime::js::{
-   Engine,
-   Registry,
+use std::cell::RefCell;
+
+use phoenix_runtime::{
+   js::{
+      Engine,
+      Registry,
+      checked_icon,
+      restart_budget,
+   },
+   permissions::{
+      Permission,
+      Permissions,
+   },
 };
 use rquickjs::{
    CatchResultExt,
@@ -16,6 +26,7 @@ use rquickjs::{
 use crate::{
    js::{
       Mobile,
+      Registered,
       ui::{
          context_object,
          remover,
@@ -29,6 +40,18 @@ use crate::{
       commands::Command,
    },
 };
+
+/// Whether a JS plugin registered the slash command `name`.
+pub fn has_command(engine: &Engine, name: &str) -> bool {
+   engine.with(|ctx| {
+      ctx.userdata::<Mobile<'_>>().is_some_and(|registry| {
+         registry
+            .commands
+            .borrow()
+            .contains_key(&name.to_lowercase())
+      })
+   })
+}
 
 /// Runs the slash command `text` names, if any, then every send
 /// interceptor.
@@ -50,37 +73,36 @@ pub fn submit(engine: &Engine, text: &str, context: &UiContext) -> Sent {
       let invoked = text.strip_prefix('/').and_then(|rest| {
          let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
          let commands = registry.commands.borrow();
-         let (plugin, execute) = commands.get(&name.to_lowercase())?;
+         let command = commands.get(&name.to_lowercase())?;
          Some((
             name.to_owned(),
-            args.trim().to_owned(),
-            plugin.clone(),
-            execute.clone(),
+            phoenix_runtime::js::commands::arguments_of(
+               command.declared.parameters.as_deref(),
+               &command.declared.subcommands,
+               &[],
+               phoenix_runtime::arguments::Input::Typed(args),
+            ),
+            command.plugin.clone(),
+            command.execute.clone(),
          ))
       });
-      if let Some((name, args, plugin, execute)) = invoked {
-         let result = match execute
-            .call::<_, Value<'_>>((args, argument.clone()))
-            .catch(&ctx)
-         {
-            Ok(result) => result,
-            Err(err) => {
-               log::error!("[{plugin}] /{name}: {err}");
-               return Sent::Cancel;
+      let builtin = text
+         .strip_prefix('/')
+         .and_then(|rest| rest.split_whitespace().next())
+         .is_some_and(|name| name.eq_ignore_ascii_case(phoenix_runtime::debug::COMMAND));
+      if invoked.is_none() && builtin {
+         match context.channel_id.clone() {
+            Some(channel) => {
+               std::thread::spawn(move || phoenix_runtime::debug::send(&channel));
             },
-         };
-         if result.is_promise() {
-            return Sent::Cancel;
+            None => phoenix_runtime::toast("Open a channel to send the debug report to"),
          }
-         let outgoing = match result.as_object() {
-            Some(object) if !result.is_string() => {
-               object.get::<_, Option<String>>("content").ok().flatten()
-            },
-            _ => result.as_string().and_then(|text| text.to_string().ok()),
-         };
-         match outgoing {
-            Some(outgoing) if !outgoing.is_empty() => value = outgoing,
-            _ => return Sent::Cancel,
+         return Sent::Cancel;
+      }
+      if let Some((name, parsed, plugin, execute)) = invoked {
+         match run_command(&ctx, &argument, &name, parsed, &plugin, &execute) {
+            Some(outgoing) => value = outgoing,
+            None => return Sent::Cancel,
          }
       }
       let interceptors = core
@@ -91,6 +113,7 @@ pub fn submit(engine: &Engine, text: &str, context: &UiContext) -> Sent {
          .collect::<Vec<_>>();
       drop((core, registry));
       for (plugin, function) in interceptors {
+         restart_budget(&ctx);
          match function
             .call::<_, Value<'_>>((value.clone(), argument.clone()))
             .catch(&ctx)
@@ -112,31 +135,98 @@ pub fn submit(engine: &Engine, text: &str, context: &UiContext) -> Sent {
    })
 }
 
+/// Runs the plugin command `name` with its parsed input, returning the text it
+/// sends, or `None` when it sends nothing.
+fn run_command<'js>(
+   ctx: &Ctx<'js>,
+   argument: &Object<'js>,
+   name: &str,
+   parsed: Result<phoenix_runtime::js::commands::Parsed, String>,
+   plugin: &str,
+   execute: &Function<'js>,
+) -> Option<String> {
+   let args = match parsed {
+      Ok(parsed) => {
+         let filled = phoenix_runtime::js::commands::fill_context(ctx, argument, &parsed);
+         if let Err(err) = filled {
+            log::error!("[{plugin}] /{name}: {err}");
+            return None;
+         }
+         parsed.args
+      },
+      Err(why) => {
+         phoenix_runtime::toast(&format!("/{name}: {why}"));
+         return None;
+      },
+   };
+   let result = match execute
+      .call::<_, Value<'_>>((args, argument.clone()))
+      .catch(ctx)
+   {
+      Ok(result) => result,
+      Err(err) => {
+         log::error!("[{plugin}] /{name}: {err}");
+         return None;
+      },
+   };
+   if result.is_promise() {
+      return None;
+   }
+   let outgoing = match result.as_object() {
+      Some(object) if !result.is_string() => {
+         object.get::<_, Option<String>>("content").ok().flatten()
+      },
+      _ => result.as_string().and_then(|text| text.to_string().ok()),
+   };
+   outgoing.filter(|outgoing| !outgoing.is_empty())
+}
+
 /// Asks the `onEmojiPick` handlers about a press on custom emoji `id` in
 /// the picker. Returns the text the first one puts in the message box.
+pub fn pick_emoji(engine: &Engine, id: &str, context: &UiContext) -> Option<String> {
+   ask(engine, Picker::Emoji, id, context, |result| {
+      result.as_string().and_then(|text| text.to_string().ok())
+   })
+}
+
+/// Whether an `onStickerPick` handler took the press on sticker `id`.
+pub fn pick_sticker(engine: &Engine, id: &str, context: &UiContext) -> bool {
+   ask(engine, Picker::Sticker, id, context, |result| {
+      result.as_bool().filter(|taken| *taken)
+   })
+   .is_some()
+}
+
+/// The first answer of `picker`'s handlers that `answer` takes.
 #[expect(
    clippy::needless_collect,
    reason = "the registry borrow must drop before the handlers run"
 )]
-pub fn pick_emoji(engine: &Engine, id: &str, context: &UiContext) -> Option<String> {
+fn ask<T>(
+   engine: &Engine,
+   picker: Picker,
+   id: &str,
+   context: &UiContext,
+   answer: impl Fn(Value<'_>) -> Option<T>,
+) -> Option<T> {
    engine.with(|ctx| {
       let registry = ctx.userdata::<Mobile<'_>>()?;
       let argument = context_object(&ctx, context).ok()?;
-      let pickers = registry
-         .pickers
+      let handlers = picker
+         .handlers(&registry)
          .borrow()
          .iter()
          .map(|(_, plugin, function)| (plugin.clone(), function.clone()))
          .collect::<Vec<_>>();
       drop(registry);
-      pickers.into_iter().find_map(|(plugin, function)| {
+      handlers.into_iter().find_map(|(plugin, function)| {
          match function
             .call::<_, Value<'_>>((id, argument.clone()))
             .catch(&ctx)
          {
-            Ok(result) => result.as_string().and_then(|text| text.to_string().ok()),
+            Ok(result) => answer(result),
             Err(err) => {
-               log::error!("[{plugin}] onEmojiPick: {err}");
+               log::error!("[{plugin}] {}: {err}", picker.api());
                None
             },
          }
@@ -148,6 +238,7 @@ pub fn pick_emoji(engine: &Engine, id: &str, context: &UiContext) -> Option<Stri
 pub fn patch_api<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
+   permissions: &Permissions,
    api: &Object<'js>,
    messages: &Object<'js>,
 ) -> rquickjs::Result<()> {
@@ -164,10 +255,25 @@ pub fn patch_api<'js>(
       "onEmojiPick",
       Function::new(
          ctx.clone(),
-         move |ctx: Ctx<'js>, function: Function<'js>| on_emoji_pick(&ctx, &name, function),
+         move |ctx: Ctx<'js>, function: Function<'js>| {
+            on_pick(&ctx, &name, function, Picker::Emoji)
+         },
       )?,
    )?;
-   api.set("ui", ui_object(ctx, plugin)?)?;
+   let name = plugin.to_owned();
+   messages.set(
+      "onStickerPick",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, function: Function<'js>| {
+            on_pick(&ctx, &name, function, Picker::Sticker)
+         },
+      )?,
+   )?;
+   api.set(
+      "ui",
+      ui_object(ctx, plugin, permissions.allows(Permission::Hooks))?,
+   )?;
    api.set("commands", commands_object(ctx, plugin)?)
 }
 
@@ -189,17 +295,22 @@ fn commands_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object
                "commands.register({name, execute}) expected, with a name without spaces",
             ));
          };
+         let declared = phoenix_runtime::js::commands::declared(&ctx, &options)?;
          ctx.userdata::<Mobile<'js>>()
             .ok_or_else(|| Exception::throw_internal(&ctx, "no registry"))?
             .commands
             .borrow_mut()
-            .insert(name.clone(), (owner.clone(), execute.clone()));
+            .insert(name.clone(), Registered {
+               plugin: owner.clone(),
+               execute: execute.clone(),
+               declared,
+            });
          patches::commands::add_command(Command {
             name:        name.clone(),
             description: options
                .get::<_, Option<String>>("description")?
                .unwrap_or_default(),
-            icon:        options.get("icon")?,
+            icon:        checked_icon(&ctx, &owner, options.get("icon")?)?,
             plugin:      owner.clone(),
          });
          remover(
@@ -209,7 +320,7 @@ fn commands_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object
                   let mut commands = registry.commands.borrow_mut();
                   if commands
                      .get(&name)
-                     .is_some_and(|(_, current)| *current == execute)
+                     .is_some_and(|current| current.execute == execute)
                   {
                      commands.remove(&name);
                      patches::commands::remove_command(&name);
@@ -267,10 +378,45 @@ fn on_send<'js>(
    )
 }
 
-fn on_emoji_pick<'js>(
+#[derive(Clone, Copy)]
+pub enum Picker {
+   Emoji,
+   Sticker,
+}
+
+impl Picker {
+   pub const ALL: [Self; 2] = [Self::Emoji, Self::Sticker];
+
+   pub const fn handlers<'a, 'js>(
+      self,
+      registry: &'a Mobile<'js>,
+   ) -> &'a RefCell<Vec<(u64, String, Function<'js>)>> {
+      match self {
+         Self::Emoji => &registry.pickers,
+         Self::Sticker => &registry.sticker_picks,
+      }
+   }
+
+   const fn api(self) -> &'static str {
+      match self {
+         Self::Emoji => "onEmojiPick",
+         Self::Sticker => "onStickerPick",
+      }
+   }
+
+   pub fn count(self, count: usize) {
+      match self {
+         Self::Emoji => patches::set_emoji_pickers(count),
+         Self::Sticker => patches::set_sticker_pickers(count),
+      }
+   }
+}
+
+fn on_pick<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
    function: Function<'js>,
+   picker: Picker,
 ) -> rquickjs::Result<Function<'js>> {
    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -278,19 +424,18 @@ fn on_emoji_pick<'js>(
    let registry = ctx
       .userdata::<Mobile<'js>>()
       .ok_or_else(|| Exception::throw_internal(ctx, "no registry"))?;
-   registry
-      .pickers
-      .borrow_mut()
-      .push((id, plugin.to_owned(), function));
-   patches::set_emoji_pickers(registry.pickers.borrow().len());
+   let mut handlers = picker.handlers(&registry).borrow_mut();
+   handlers.push((id, plugin.to_owned(), function));
+   picker.count(handlers.len());
+   drop(handlers);
    drop(registry);
    remover(
       ctx,
       move |ctx| {
          if let Some(registry) = ctx.userdata::<Mobile<'js>>() {
-            let mut pickers = registry.pickers.borrow_mut();
-            pickers.retain(|(existing, ..)| *existing != id);
-            patches::set_emoji_pickers(pickers.len());
+            let mut handlers = picker.handlers(&registry).borrow_mut();
+            handlers.retain(|(existing, ..)| *existing != id);
+            picker.count(handlers.len());
          }
       },
       None,

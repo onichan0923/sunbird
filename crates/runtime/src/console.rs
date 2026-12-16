@@ -1,10 +1,17 @@
 //! The last lines phoenix logged, kept for the Console page.
 
 use std::{
-   collections::VecDeque,
+   collections::{
+      BTreeMap,
+      VecDeque,
+   },
    sync::{
       Mutex,
       PoisonError,
+      atomic::{
+         AtomicU32,
+         Ordering,
+      },
    },
 };
 
@@ -27,11 +34,32 @@ pub struct Line {
    pub time:  String,
    pub text:  String,
 }
-static SECRETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Sets the values every later line is scrubbed of, each also in its
-/// URL-encoded form, since plugins put tokens in query strings.
-pub fn redact(secrets: impl IntoIterator<Item = String>) {
+/// Whose secret settings a [`redact`] call replaces.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Owner {
+   /// Every JS plugin, whose settings share one registry.
+   Js,
+   /// One wasm plugin, by name.
+   Wasm(String),
+}
+
+struct Secrets {
+   by_owner:      BTreeMap<Owner, Vec<String>>,
+   /// Every owner's values, longest first, so a secret that contains another
+   /// is replaced whole rather than leaving its ends around a shorter one.
+   longest_first: Vec<String>,
+}
+
+static SECRETS: Mutex<Secrets> = Mutex::new(Secrets {
+   by_owner:      BTreeMap::new(),
+   longest_first: Vec::new(),
+});
+
+/// Sets the values `owner` keeps in secret settings, which every later line
+/// is scrubbed of, each also in its URL-encoded form, since plugins put
+/// tokens in query strings.
+pub fn redact(owner: Owner, secrets: impl IntoIterator<Item = String>) {
    let mut all = Vec::new();
    for secret in secrets.into_iter().filter(|secret| !secret.is_empty()) {
       let encoded = url_encoded(&secret);
@@ -40,7 +68,21 @@ pub fn redact(secrets: impl IntoIterator<Item = String>) {
       }
       all.push(secret);
    }
-   *SECRETS.lock().unwrap_or_else(PoisonError::into_inner) = all;
+   let mut secrets = SECRETS.lock().unwrap_or_else(PoisonError::into_inner);
+   if all.is_empty() {
+      secrets.by_owner.remove(&owner);
+   } else {
+      secrets.by_owner.insert(owner, all);
+   }
+   let mut longest_first = secrets
+      .by_owner
+      .values()
+      .flatten()
+      .cloned()
+      .collect::<Vec<_>>();
+   longest_first.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+   longest_first.dedup();
+   secrets.longest_first = longest_first;
 }
 
 /// `text` as `encodeURIComponent` writes it.
@@ -59,16 +101,25 @@ pub fn url_encoded(text: &str) -> String {
 }
 
 fn scrub(mut line: String) -> String {
-   for secret in SECRETS
+   for secret in &SECRETS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .iter()
+      .longest_first
    {
       if line.contains(secret.as_str()) {
          line = line.replace(secret.as_str(), REDACTED);
       }
    }
    line
+}
+
+static PROBLEMS: AtomicU32 = AtomicU32::new(0);
+
+/// How many warnings and errors have been logged so far, so a caller during
+/// startup can tell whether a step it ran reported a problem.
+#[must_use]
+pub fn problems() -> u32 {
+   PROBLEMS.load(Ordering::Relaxed)
 }
 
 /// Logs through `L` and keeps a copy of each line.
@@ -82,6 +133,9 @@ impl<L: Log> Log for Tee<L> {
    fn log(&self, record: &Record<'_>) {
       if !self.enabled(record.metadata()) {
          return;
+      }
+      if record.level() <= log::Level::Warn {
+         PROBLEMS.fetch_add(1, Ordering::Relaxed);
       }
       let text = scrub(record.args().to_string());
       self.0.log(
@@ -176,4 +230,28 @@ pub fn lines() -> Vec<Line> {
       .rev()
       .cloned()
       .collect()
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   // One test with wasm owners only, since the secrets are process-wide and
+   // the JS settings tests clear `Owner::Js` in parallel.
+   #[test]
+   fn scrubs_every_owners_secrets() {
+      redact(Owner::Wasm("first".to_owned()), ["js-key".to_owned()]);
+      redact(Owner::Wasm("translate".to_owned()), ["wasm key".to_owned()]);
+      assert_eq!(
+         scrub("js-key, wasm key, wasm%20key".to_owned()),
+         "[redacted], [redacted], [redacted]",
+      );
+
+      redact(Owner::Wasm("first".to_owned()), ["abc".to_owned()]);
+      redact(Owner::Wasm("translate".to_owned()), ["xabcx".to_owned()]);
+      assert_eq!(scrub("xabcx".to_owned()), "[redacted]");
+
+      redact(Owner::Wasm("translate".to_owned()), []);
+      assert_eq!(scrub("xabcx wasm key".to_owned()), "x[redacted]x wasm key");
+   }
 }

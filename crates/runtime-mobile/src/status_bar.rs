@@ -136,7 +136,7 @@ pub fn set(owner: &str, requested: Option<(u32, bool)>) {
          return;
       }
       let applied = (|| {
-         let app = jvm::application(env).ok()?;
+         let app = crate::install::application(env).ok()?;
          let class = helper(env, app)?;
          let set = static_method(
             env,

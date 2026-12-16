@@ -23,7 +23,7 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
-use phoenix_sigs::desktop;
+use phoenix_sigs::locate;
 
 use crate::gpui;
 
@@ -39,43 +39,40 @@ struct RawPinnedFuture {
 /// Rust-ABI signature of `libdiscord_media::fetch`:
 /// `fn(this, url_ptr, url_len, max_bytes) -> Pin<Box<dyn Future>>` in
 /// `RAX:RDX`. The Linux build takes two more words in `R8`/`R9` (8 and 0 at
-/// its one call site) and returns the box in `RAX` alone, so the detour
-/// forwards six words. On Win64 the last two are caller stack slots the
-/// original ignores.
+/// its one call site) and returns the box in `RAX` alone, and from 2.0.101557
+/// a seventh on the stack that the future keeps, so the detour forwards seven
+/// words. Where the original takes fewer, the rest are caller stack slots it
+/// ignores.
 type MediaFetchFn =
-   unsafe fn(*const c_void, *const u8, usize, usize, usize, usize) -> RawPinnedFuture;
+   unsafe fn(*const c_void, *const u8, usize, usize, usize, usize, usize) -> RawPinnedFuture;
 
 static ORIG_MEDIA_FETCH: OnceLock<MediaFetchFn> = OnceLock::new();
 
 /// Locates and inline-hooks `libdiscord_media::fetch` during
 /// [`crate::prepare`].
-pub fn install(image: &Image<'static>) {
-   let func = match desktop::media_fetch(image) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let func = match crate::located::get("locate::media_fetch", || {
+      locate::media_fetch(ix).map(|func| func.start)
+   }) {
       Ok(func) => func,
       Err(err) => {
          log::warn!("desktop badges: {err}, custom badge icons disabled");
          return;
       },
    };
-   let pro = desktop::Prologues::of(phoenix_hook::x86::Abi::of(image)).media_fetch;
    // SAFETY: runs from `prepare` before Discord threads execute;
    // `media_fetch_detour` matches `libdiscord_media::fetch`'s exact Rust ABI
    // (`this, url.ptr, url.len, max_bytes -> Pin<Box<dyn Future>>`).
-   let trampoline = match unsafe {
-      image.hook_entry(
-         func,
-         pro.pattern,
-         pro.len,
-         media_fetch_detour as *const () as usize,
-      )
-   } {
-      Ok(trampoline) => trampoline,
-      Err(err) => {
-         log::warn!("desktop badges: media_fetch hook failed: {err}");
-         return;
-      },
-   };
-   // SAFETY: `trampoline` replays the 15-byte prologue and jumps to `func + 15`.
+   let trampoline =
+      match unsafe { image.hook_entry(func, media_fetch_detour as *const () as usize) } {
+         Ok(trampoline) => trampoline,
+         Err(err) => {
+            log::warn!("desktop badges: media_fetch hook failed: {err}");
+            return;
+         },
+      };
+   // SAFETY: `trampoline` replays the 15-byte prologue and jumps to `func +
+   // 15`.
    let orig = unsafe { std::mem::transmute::<usize, MediaFetchFn>(trampoline) };
    let _ = ORIG_MEDIA_FETCH.set(orig);
    log::info!("desktop badges: hooked libdiscord_media::fetch @ {func:#x}");
@@ -109,6 +106,7 @@ unsafe fn media_fetch_detour(
    max_bytes: usize,
    extra0: usize,
    extra1: usize,
+   extra2: usize,
 ) -> RawPinnedFuture {
    let orig = ORIG_MEDIA_FETCH
       .get()
@@ -142,21 +140,27 @@ unsafe fn media_fetch_detour(
             max_bytes,
             extra0,
             extra1,
+            extra2,
          )
       };
    }
    // SAFETY: forward untouched arguments to original `libdiscord_media::fetch`.
-   unsafe { orig(this, url_ptr, url_len, max_bytes, extra0, extra1) }
+   unsafe { orig(this, url_ptr, url_len, max_bytes, extra0, extra1, extra2) }
 }
 
 #[cfg(test)]
 mod tests {
+   use std::fmt::Write;
+
    use super::*;
 
    #[test]
    fn unwraps_valid_https_badge_urls() {
       let real = "https://badges.equicord.org/icon.png";
-      let hex: String = real.bytes().map(|b| format!("{b:02x}")).collect();
+      let hex = real.bytes().fold(String::new(), |mut hex, b| {
+         let _ = write!(hex, "{b:02x}");
+         hex
+      });
       let wrapped = format!("https://cdn.discordapp.com/badge-icons/phx_u_{hex}.png?size=64");
       assert_eq!(unwrap_badge_url(&wrapped).as_deref(), Some(real));
    }
@@ -164,7 +168,10 @@ mod tests {
    #[test]
    fn rejects_non_https_or_malformed_badge_urls() {
       let http = "http://example.com/a.png";
-      let hex: String = http.bytes().map(|b| format!("{b:02x}")).collect();
+      let hex = http.bytes().fold(String::new(), |mut hex, b| {
+         let _ = write!(hex, "{b:02x}");
+         hex
+      });
       let wrapped = format!("https://cdn.discordapp.com/badge-icons/phx_u_{hex}.png");
       assert_eq!(unwrap_badge_url(&wrapped), None);
       assert_eq!(

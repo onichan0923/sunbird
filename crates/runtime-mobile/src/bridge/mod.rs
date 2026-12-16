@@ -23,6 +23,7 @@ use std::{
       RwLock,
       atomic::{
          AtomicBool,
+         AtomicU64,
          Ordering,
       },
    },
@@ -53,6 +54,8 @@ pub trait Sink: Send + Sync {
 
 static SINKS: RwLock<Vec<Box<dyn Sink>>> = RwLock::new(Vec::new());
 static WATCHING: AtomicBool = AtomicBool::new(false);
+static HAPTICS_DISABLED: AtomicBool = AtomicBool::new(false);
+static HAPTICS_LOCKS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
 /// The host's `UIManager` parses a batch on the caller's thread, so Rust's
 /// batches and [`apply_ops`] share this lock. It is held while the sinks run,
 /// so a follow-up batch a sink queues lands after the batch that made its
@@ -97,18 +100,76 @@ fn consult(bytes: &[u8], ask: impl Fn(&dyn Sink, &[u8]) -> Action) -> Action {
    replaced.map_or(Action::Pass, Action::Replace)
 }
 
+/// Whether any plugin currently suppresses haptic feedback.
+pub fn haptics_disabled() -> bool {
+   HAPTICS_DISABLED.load(Ordering::Acquire)
+}
+
+/// Suppresses haptic feedback until [`enable_haptics`] or [`forget_haptics`].
+pub fn disable_haptics(plugin: String) -> u64 {
+   let handle = next_handle();
+   haptics_locks(|locks| locks.push((handle, plugin)));
+   handle
+}
+
+/// A fresh handle for a hold, unique across every kind of hold.
+pub fn next_handle() -> u64 {
+   static NEXT: AtomicU64 = AtomicU64::new(1);
+   NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Releases one [`disable_haptics`] handle.
+pub fn enable_haptics(handle: u64) {
+   haptics_locks(|locks| locks.retain(|(id, _)| *id != handle));
+}
+
+/// Releases every [`disable_haptics`] handle owned by `plugin`.
+pub fn forget_haptics(plugin: &str) {
+   haptics_locks(|locks| locks.retain(|(_, owner)| owner != plugin));
+}
+
+fn haptics_locks(change: impl FnOnce(&mut Vec<(u64, String)>)) {
+   let mut locks = HAPTICS_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+   change(&mut locks);
+   HAPTICS_DISABLED.store(!locks.is_empty(), Ordering::Release);
+}
+
 /// A guest-to-host call that is not a UI batch. `frame` reads the whole frame,
-/// which only Discord's requests need.
+/// which only Discord's requests and theme need.
 fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
    if phoenix_runtime::remote::enabled()
       && let Some((module, method)) = phoenix_wire::HostCall::target(head)
    {
       phoenix_runtime::remote::record(&crate::debug::Trace::HostCall { module, method });
    }
-   #[cfg(target_os = "android")]
-   if let Some(roles) = crate::appearance::theme_roles(head) {
-      return crate::appearance::apply_theme_roles(&frame(), roles)
-         .map_or(Action::Pass, Action::Replace);
+   if haptics_disabled() && crate::host::is_module(head, crate::host::Module::Haptics) {
+      return Action::Drop;
+   }
+   if crate::settings::theme::wants(head) {
+      let frame = frame();
+      let action = crate::themes::set_theme(&frame);
+      #[cfg(target_os = "android")]
+      let action = if let Some(roles) = crate::appearance::theme_roles(head) {
+         let current = match &action {
+            Action::Drop => return Action::Drop,
+            Action::Pass => &frame[..],
+            Action::Replace(bytes) => bytes,
+         };
+         crate::appearance::apply_theme_roles(current, roles).map_or(action, Action::Replace)
+      } else {
+         action
+      };
+      return match action {
+         Action::Drop => Action::Drop,
+         Action::Pass => {
+            crate::settings::theme::set_theme(&frame);
+            Action::Pass
+         },
+         Action::Replace(rewritten) => {
+            crate::settings::theme::set_theme(&rewritten);
+            Action::Replace(rewritten)
+         },
+      };
    }
    if discord::wants(head) {
       discord::intercept_call(&frame())
@@ -120,6 +181,7 @@ fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
 /// A guest-to-host UI batch without its 4 zero bytes, and the lock to hold
 /// until the host has taken it.
 fn ops(batch: &[u8]) -> (Action, MutexGuard<'static, ()>) {
+   crate::themes::rendered();
    let guard = UI_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
    if !watching() {
       return (Action::Pass, guard);
@@ -130,6 +192,7 @@ fn ops(batch: &[u8]) -> (Action, MutexGuard<'static, ()>) {
 /// A host-to-guest dispatch frame, through Discord's replies, host events and
 /// the sinks.
 fn dispatched(payload: &[u8]) -> Action {
+   crate::themes::observe(payload);
    let mut replaced = match discord::filter(payload) {
       Action::Drop => return Action::Drop,
       Action::Pass => None,
@@ -188,9 +251,21 @@ pub fn inject(frame: &[u8]) -> bool {
 /// Queues a raw dispatch frame, such as a rewritten `@http` reply, for the
 /// guest thread.
 pub fn dispatch_deferred(frame: Vec<u8>) {
+   defer_here(frame);
+   backend::wake();
+}
+
+/// Queues `frame` for the guest without waking it, from the guest thread
+/// before the dispatch it runs in delivers what waits.
+pub fn defer_here(frame: Vec<u8>) {
    DEFERRED
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .push(frame);
+}
+
+/// Has the guest thread dispatch soon, which delivers queued frames and
+/// advances a theme change.
+pub fn wake() {
    backend::wake();
 }
