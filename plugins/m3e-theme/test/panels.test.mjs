@@ -218,7 +218,8 @@ test("360208 picker resolves four anonymous rows from the empty stack beside its
 
 test("drawer uses one round account row and a round bell inside a transparent slot", () => {
   const { root, add, notify, styles, events, onAppearance } = createChat();
-  const dock = add(root, "stack", "panels-dock-slot");
+  const outside = add(root, "stack", null, { bg: 0x80303030 });
+  const dock = add(outside, "stack", "panels-dock-slot");
   const inset = add(dock, "view", null, { ...stock, height: 16 });
   const wrap = add(dock, "stack", null, { gradient: true });
   const row = add(wrap, "view", null, { horizontal: true, height: 60 });
@@ -239,6 +240,13 @@ test("drawer uses one round account row and a round bell inside a transparent sl
   assert.equal(styles.get(row.id).padding, undefined);
   assert.equal(styles.get(left.id).background, 0);
   assert.equal(styles.get(wrap.id).gradient, null);
+  for (const layer of [outside, dock, wrap]) {
+    assert.equal(styles.get(layer.id).background, 0);
+    assert.equal(styles.get(layer.id).bg, 0);
+    assert.equal(styles.get(layer.id).backdropBlur, 0);
+    assert.equal(styles.get(layer.id).shadow, null);
+  }
+  assert.equal(styles.get(row.id).bgRadius, 30);
   assert.equal(styles.get(inset.id).background, 0xff22171a);
   assert.equal(styles.get(slot.id).background, 0);
   assert.equal(styles.get(face.id).background, 0);
@@ -290,4 +298,121 @@ test("search page selection survives focus without a selection property", () => 
   events.get("focus")({node: field.id, accessibilityId: field.accessibilityId});
   assert.equal(styles.get(labels[0].id).color, 0xffcfbfc2);
   assert.equal(styles.get(labels[2].id).color, 0xffefb3c5);
+});
+
+for (const scoped of [false, true]) {
+  test("360208 search field covers the scrollable query and clears the focus overlay, scoped=" + scoped, () => {
+    const { root, add, notify, events, styles, onAppearance } = createChat();
+    const screen = add(root, "stack", "search-root");
+    const column = add(screen, "view");
+    const toolbar = add(column, "view", null, { horizontal: true });
+    const back = add(toolbar, "view", null, { horizontal: true, pressable: true, height: 46 });
+    add(back, "image");
+    const box = add(toolbar, "view");
+    const line = add(box, "view", null, { horizontal: true });
+    const frame = add(line, "view");
+    const row = add(frame, "view", null, { horizontal: true });
+    const magnifier = add(add(row, "view"), "image");
+    const query = add(row, "view", null, { horizontal: true });
+    const scroll = add(query, "hscroll");
+    const terms = add(scroll, "view", null, { horizontal: true });
+    const chip = scoped ? add(terms, "view", "search-chip", { pressable: true }) : null;
+    if (chip) add(chip, "text");
+    const input = add(terms, "input", "search.input");
+    const stroke = add(frame, "stack");
+    add(add(line, "stack", null, { height: 1 }), "text");
+    const filters = add(add(toolbar, "view"), "view", scoped ? null : "search.filters", { pressable: true });
+    add(filters, "image");
+    const result = add(add(column, "list"), "image");
+    notify(input);
+    for (const event of ["focus", "changeText"]) {
+      styles.delete(stroke.id);
+      events.get(event)({node: input.id, accessibilityId: input.accessibilityId});
+      assert.equal(styles.get(box.id).background, 0xff35292c);
+      assert.equal(styles.get(box.id).radius, 22);
+      assert.equal(styles.get(magnifier.id).tint, 0xffcfbfc2);
+      for (const n of [frame, scroll, terms, stroke, input]) {
+        assert.equal(styles.get(n.id).focusBorderColor, 0);
+        assert.equal(styles.get(n.id).borderWidth, 0);
+        assert.equal(styles.get(n.id).background, 0);
+      }
+    }
+    if (chip) assert.equal(styles.get(chip.id).background, 0xff4d4145);
+    onAppearance({ dark: false });
+    assert.equal(styles.get(box.id).background, 0xfffff8f8);
+    for (const n of [back, filters, result]) assert.equal(styles.has(n.id), false);
+  });
+}
+
+test("360208 composer clears the named stack and all three underlays behind the rounded row", () => {
+  const { root, add, notify, events, styles } = createChat();
+  const outer = add(root, "view", null, { ...stock, pressable: true });
+  const layers = [null, null, "guard-gradient"].map(name => add(outer, "view", name));
+  const plate = add(outer, "stack", "composer-floating");
+  const bar = add(plate, "view", null, { horizontal: true });
+  const actions = add(bar, "view", null, { horizontal: true });
+  const plus = add(add(actions, "view"), "stack", "composer.attachments", { pressable: true });
+  add(plus, "image");
+  const input = add(add(add(actions, "stack"), "view"), "input", "composer");
+  const right = add(actions, "view", null, { horizontal: true });
+  for (const name of ["composer.gift", "composer.expressions"]) add(add(right, "view", name, {pressable:true}), "image");
+  const record = add(add(bar, "stack"), "view", null, { horizontal: true });
+  add(add(record, "view", "Record Voice Message"), "image");
+  notify(input);
+  for (const layer of [plate, ...layers]) {
+    assert.equal(styles.get(layer.id).background, 0);
+    assert.equal(styles.get(layer.id).bg, 0);
+    assert.equal(styles.get(layer.id).backdropBlur, 0);
+  }
+  assert.equal(styles.get(outer.id).background !== stock.fill, true);
+  assert.equal(styles.get(outer.id).pointerEvents, undefined);
+  assert.equal(styles.get(bar.id).radius, 20);
+  assert.equal(styles.get(bar.id).bgRadius, 20);
+  events.get("focus")({node: input.id, accessibilityId:"composer"});
+  assert.equal(styles.get(plate.id).background, 0);
+  assert.equal(styles.get(bar.id).clip, true);
+});
+
+test("attachment sheet follows the native handle and media rail without touching photographs", () => {
+  const { root, add, notify, styles, events, tags, onAppearance, onSelected, originals } = createChat();
+  const opener = add(root, "view", "composer.attachments");
+  events.get("press")({ node: opener.id, accessibilityId: opener.accessibilityId });
+  const keyboard = add(root, "stack");
+  const host = add(keyboard, "stack", null, stock);
+  const face = add(host, "view", null, { ...stock, topLeft: 26, topRight: 26 });
+  add(face, "stack");
+  const handle = add(face, "view", null, { horizontal: true, pressable: true });
+  const grip = add(handle, "view", null, { ...stock, height: 4 });
+  const inner = add(add(add(face, "view"), "view"), "view");
+  const grid = add(inner, "list", "media-grid");
+  const camera = add(grid, "view", "media-camera", {pressable:true});
+  const icon = add(camera, "image");
+  const photos = [];
+  for (let i = 0; i < 11; i++) photos.push(add(add(grid, "view"), "image"));
+  const bar = add(add(keyboard, "stack", "mk-bar-wrap"), "view", null, { horizontal:true });
+  const buttons = ["mk-photos","mk-poll","mk-thread","mk-apps","mk-files"].map((name, i) => {
+    const n = add(bar, "view", name, { pressable:true, selected: i === 0 });
+    add(n, "image");
+    add(n, "text");
+    return n;
+  });
+  notify(grid);
+  notify(camera);
+  assert.equal(styles.get(face.id).radiusTopLeft, 26);
+  assert.equal(styles.get(face.id).background, 0xff291e21);
+  assert.equal(styles.get(grip.id).background, 0xffa38c93);
+  assert.equal(styles.get(grid.id).background, 0);
+  assert.equal(styles.get(icon.id).tint, 0xffefb3c5);
+  assert.equal(styles.get(bar.id).background, 0xff35292c);
+  assert.equal(styles.get(buttons[0].id).background, 0xff4d4145);
+  originals.get(buttons[0].id).selected = false;
+  originals.get(buttons[1].id).selected = true;
+  onSelected(buttons[1]);
+  assert.equal(styles.get(buttons[1].id).background, 0xff4d4145);
+  assert.equal(styles.get(buttons[0].id).background, 0);
+  onAppearance({ dark:false });
+  assert.equal(styles.get(face.id).background, 0xfffff6f7);
+  assert.equal(styles.get(bar.id).background, 0xfffff8f8);
+  assert.equal(tags.has(face.id), false);
+  for (const n of photos) assert.equal(styles.has(n.id), false);
 });
