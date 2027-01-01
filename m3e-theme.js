@@ -1,5 +1,5 @@
 // @description Material 3 Expressive theme with Android system appearance and dynamic color.
-// @version 0.11.21
+// @version 0.11.22
 // @author onichan0923
 // @enabled false
 // @permissions hooks
@@ -1800,22 +1800,40 @@
         const [n, depth] = queue.shift();
         if (!shellNode(n) || n.sheet != null || n.list != null || !n.children.length || /^(?:composer|message\.|navigation\.|guild\.|chat-header|search.entry|settings)/.test(n.accessibilityId || "")) continue;
         const parts = children(n);
-        if (parts.length > 6 || contains(n, (c) => c.kind === "list" || c.kind === "scroll" || sidebarRow(c), 2)) continue;
-        const hasIdentity = (c) => contains(c, (leaf) => /avatar|current.user|user.profile|user.status/i.test(leaf.accessibilityId || "") || leaf.kind === "image" && !leaf.children.length, 3);
-        const namedEnd = (c) => contains(c, (leaf) => /notif|inbox|bell/i.test(leaf.accessibilityId || ""), 3);
+        if (parts.length > 6 || contains(n, (c) => ["list", "scroll"].includes(kindOf(c)) || sidebarRow(c), 2)) continue;
+        const hasIdentity = (c) => contains(c, (leaf) => /avatar|current.user|user.profile|user.status/i.test(leaf.accessibilityId || "") || kindOf(leaf) === "image", 3);
         const end = parts[parts.length - 1];
-        if (parts.length >= 2 && (namedEnd(end) || original(n)?.horizontal && original(end)?.pressable) && parts.slice(0, -1).some(hasIdentity)) {
-          ui.update(n.id, { ...plainSurface, background: conversation.userBar });
-          if (shellNode(end)) ui.update(end.id, { background: conversation.control });
-          let branch = n;
-          for (let i = 0; i < 4 && branch; i++, branch = parent(branch)) {
-            clearGradient(branch);
-            for (const sibling of children(branch)) if (!sibling.children.length && !original(sibling)?.pressable) clearGradient(sibling);
+        if (parts.length >= 2 && original(n)?.horizontal && shellNode(end) && parts.slice(0, -1).some(hasIdentity) && parts.slice(0, -1).some(actionLabel) && contains(end, (c) => interactive(c) || /notif|inbox|bell/i.test(c.accessibilityId || ""), 3)) {
+          const clear = { ...plainSurface, ...drawerEdge, blur: null };
+          ui.update(n.id, { ...clear, ...barRadii(30, 30), radius: 30, background: conversation.userBar });
+          const bell = descendants(end, 3, 15).find((c) => shellNode(c) && interactive(c)) || end;
+          for (let c = parent(bell); c && c.id !== n.id; c = parent(c)) ui.update(c.id, clear);
+          ui.update(bell.id, { ...clear, ...barRadii(22, 22), radius: 22, background: conversation.control });
+          let face = bell;
+          for (let i = 0; i < 3 && face.children.length === 1; i++) {
+            face = ui.node(face.children[0]);
+            if (!shellNode(face) || interactive(face) || !contains(face, (c) => kindOf(c) === "image", 2)) break;
+            ui.update(face.id, clear);
+          }
+          for (const part of parts.slice(0, -1)) {
+            if (kindOf(part) === "view" && interactive(part) && actionLabel(part)) ui.update(part.id, clear);
+          }
+          for (let branch = n, i = 0; branch && i < 6; branch = parent(branch), i++) {
+            if (branch.id !== n.id) {
+              clearGradient(branch);
+              tintBacking(branch, conversation.header);
+              for (const sibling of children(branch)) {
+                if (sibling.children.length || interactive(sibling) || !shellNode(sibling)) continue;
+                clearGradient(sibling);
+                tintBacking(sibling, conversation.header);
+              }
+            }
             if (branch.id === dock.id) break;
           }
+          rememberLayout("user-dock", dock, 7);
           return true;
         }
-        if (depth < 4) for (const child of parts) queue.push([child, depth + 1]);
+        if (depth < 6) for (const child of parts) queue.push([child, depth + 1]);
       }
       return false;
     }
@@ -2914,11 +2932,16 @@
     const channelRoots = ["channel.details", "channel-details", "channel-details-pages"];
     const memberMatch = { prefix: "channel.details.member:" };
     const segmentMatch = { prefix: "xp-tabs-control:segment:" };
-    const tabBars = ["xp-tabs-control", "xp-tabs", "channel-details-tab-bar"];
-    const panelSearch = ["expression.search", "expression-search", "xp-search", "channel-details-search-bar"];
+    const expressionBars = ["xp-tabs-control", "xp-tabs"];
+    const searchBars = ["search-tabs", "search-tabs-row"];
+    const searchRoots = ["search-root", "search-screen", "search-frame", "search-stack"];
+    const searchAnchors = [...searchRoots, "search-pages", "search-page", "search-results", "search.filters"];
+    const tabBars = [...expressionBars, ...searchBars, "channel-details-tab-bar"];
+    const panelSearch = ["search.input", "search-field", "expression.search", "expression-search", "xp-search", "channel-details-search-bar"];
     const detailHeader = ["channel-details-header", "channel-details-nav-bar", "channel-details-information"];
-    const panelShells = [...expressionRoots, ...expressionGrids, ...channelRoots, ...detailHeader];
-    const panelMatches = [...panelShells, ...panelSearch, ...tabBars, segmentMatch, memberMatch];
+    const panelShells = [...expressionRoots, ...expressionGrids, "xp-handle", ...channelRoots, ...detailHeader];
+    const panelAnchors = [...panelShells, ...panelSearch, ...tabBars, ...searchAnchors];
+    const panelMatches = [...panelAnchors, segmentMatch, memberMatch];
     function panelAncestor(node, names) {
       for (let n = node, i = 0; n && i < 12; n = parent(n), i++)
         if (names.includes(n.accessibilityId)) return n;
@@ -2938,76 +2961,217 @@
         if (list || n.children.length > 3 || n !== row && n.accessibilityId) break;
       }
     }
-    function paintPanelSearch(anchor) {
-      const box = panelAncestor(anchor, ["xp-search", "expression-search", "channel-details-search-bar"]) || anchor;
-      for (const node of descendants(box, 4, 22)) {
-        if (kindOf(node) === "input" || node.accessibilityId === "expression.search") {
+    function searchBox(anchor) {
+      const icon = (n) => kindOf(n) === "image" || iconBranch(n);
+      let box = anchor, foundIcon = false;
+      for (let n = anchor, i = 0; n && i < 7; n = parent(n), i++) {
+        const up = parent(n);
+        if (!shellNode(up) || panelShells.includes(up.accessibilityId) || searchRoots.includes(up.accessibilityId) || up.children.length > 4) break;
+        const siblings = children(up).filter((c) => c.id !== n.id);
+        if (siblings.length) {
+          if (foundIcon || !siblings.every((c) => c.accessibilityId !== "search.filters" && (icon(c) || !c.children.length && shellNode(c))) || !siblings.some((c) => icon(c) && !interactive(c))) break;
+          foundIcon = true;
+        }
+        box = up;
+      }
+      return box;
+    }
+    function paintPanelSearch(anchor, box = searchBox(anchor)) {
+      const clear = { ...plainSurface, ...drawerEdge, blur: null, activeBackground: 0, bgRadius: 0 };
+      for (const node of descendants(box, 8, 36)) {
+        const kind = kindOf(node);
+        const shape = node.id === box.id ? { ...clear, background: palette.row, radius: 22, ...barRadii(22, 22) } : clear;
+        if (kind === "input" || node.accessibilityId === "expression.search" || node.accessibilityId === "search.input") {
           ui.update(node.id, {
-            ...flat,
-            background: node.id === box.id ? palette.row : 0,
-            radius: 22,
+            ...shape,
             color: palette.ink,
             placeholderColor: palette.muted,
             selectionColor: palette.accent
           });
-        } else if (kindOf(node) === "text") ui.update(node.id, { color: palette.muted });
-        else if (kindOf(node) === "image") ui.update(node.id, { tint: palette.muted });
-        else if (node.id === box.id || original(node)?.fill != null)
-          ui.update(node.id, { ...plainSurface, background: palette.row, radius: 22, blur: null });
+        } else if (kind === "text") ui.update(node.id, { color: palette.muted });
+        else if (kind === "image") ui.update(node.id, { tint: palette.muted });
+        else if (shellNode(node)) ui.update(node.id, shape);
+      }
+      rememberLayout("panel-search", box);
+    }
+    function segmentBar(segment) {
+      const named = expressionParts(segment)?.rail || panelAncestor(segment, expressionBars);
+      if (named) return named;
+      for (let n = parent(segment), d = 0; n && d < 5 && shellNode(n); n = parent(n), d++) {
+        if (expressionRoots.includes(n.accessibilityId)) break;
+        if (n.children.length < 2) continue;
+        const items = descendants(n, 4, 32).filter((c) => c.accessibilityId?.startsWith(segmentMatch.prefix));
+        if (items.length < 2) continue;
+        const stack = parent(n);
+        return kindOf(stack) === "stack" && stack.children.length === 2 && !expressionRoots.includes(stack.accessibilityId) ? stack : n;
       }
     }
-    function paintPanelTabs(bar, pressed, page) {
+    const tabOwners = /* @__PURE__ */ new Map();
+    function panelBar(node) {
+      for (let n = node, i = 0; n && i < 8; n = parent(n), i++) {
+        const owner = tabOwners.get(n.id);
+        if (owner) {
+          if (childOf(n, owner.id)) return ui.node(owner.id);
+          tabOwners.delete(n.id);
+        }
+        if (expressionBars.includes(n.accessibilityId)) return expressionParts(n)?.rail || n;
+        if (tabBars.includes(n.accessibilityId)) return n;
+        if (n.accessibilityId?.startsWith(segmentMatch.prefix)) return segmentBar(n);
+      }
+    }
+    function paintPanelTabs(bar, pressed, page, picker = false) {
       const nodes = descendants(bar, 7, 90);
-      const details = bar.accessibilityId === "channel-details-tab-bar";
       let tabs = nodes.filter((n) => n.accessibilityId?.startsWith(segmentMatch.prefix));
-      if (!tabs.length) tabs = nodes.filter((n) => original(n)?.role === "tab");
-      if (!tabs.length) tabs = nodes.filter((n) => interactive(n) && actionLabel(n));
+      const hasSegments = tabs.length > 0;
+      if (tabs.length < 2) tabs = nodes.filter((n) => original(n)?.role === "tab");
+      if (tabs.length < 2) tabs = nodes.filter((n) => n.id !== bar.id && interactive(n) && actionLabel(n));
       if (tabs.length < 2) return;
+      const prior = tabOwners.get(tabs[0].id);
+      const same = prior?.id === bar.id;
+      const segmented = picker || hasSegments || expressionBars.includes(bar.accessibilityId) || same && prior.segmented || !!panelAncestor(bar, expressionRoots);
       const labels = tabs.map(actionLabel);
       const pressedIndex = pressed ? tabs.findIndex((t) => t.id === pressed.id || childOf(pressed, t.id)) : -1;
       const selected = tabs.findIndex((n) => original(n)?.selected ?? n.checked);
-      const active = pressedIndex >= 0 ? pressedIndex : Number.isInteger(page) && page >= 0 && page < tabs.length ? page : selected;
-      ui.update(bar.id, {
-        ...plainSurface,
-        background: details ? palette.canvas : palette.row,
-        blur: null,
-        radius: details ? 0 : 24
-      });
+      const previous = same ? tabs.findIndex((n) => n.id === prior.selected) : -1;
+      let active = selected >= 0 ? selected : previous;
+      if (pressedIndex >= 0) active = pressedIndex;
+      else if (Number.isInteger(page) && page >= 0 && page < tabs.length) active = page;
+      else if (active < 0 && !segmented && bar.accessibilityId !== "channel-details-tab-bar") active = 0;
+      if (tabOwners.size > 96) tabOwners.clear();
+      const owner = { id: bar.id, selected: tabs[active]?.id, segmented };
+      const clear = { ...plainSurface, blur: null, activeBackground: 0 };
+      ui.update(bar.id, segmented ? segmentTrack() : { ...clear, background: palette.canvas });
       for (const n of nodes) {
-        if (n.id === bar.id || tabs.includes(n) || !shellNode(n)) continue;
-        if (original(n)?.height > 0 && original(n).height <= 3 && !n.children.length) {
-          if (original(n).brandFill) ui.update(n.id, { background: palette.accent });
-        } else if (original(n)?.fill != null && (details || active >= 0))
-          panelFill(n, 0);
+        if (n.id === bar.id || tabs.includes(n) || !["view", "stack"].includes(kindOf(n))) continue;
+        if (segmented && active >= 0) {
+          ui.update(n.id, clear);
+        } else if (original(n)?.height > 0 && original(n).height <= 3 && !n.children.length) {
+          if (original(n).brandFill || original(n).fill != null) ui.update(n.id, { background: palette.accent });
+        } else if (!segmented) panelFill(n, 0);
       }
       tabs.forEach((tab, i) => {
+        tabOwners.set(tab.id, owner);
         const on = i === active;
-        if (!details && active >= 0) ui.update(tab.id, {
-          ...plainSurface,
-          blur: null,
+        if (segmented && active >= 0) ui.update(tab.id, {
+          ...clear,
+          ...barRadii(22, 22),
           background: on ? palette.accent : 0,
           activeBackground: palette.pressed,
           radius: 22
         });
         if (labels[i] && active >= 0) ui.update(labels[i].id, {
-          color: on ? details ? palette.accent : palette.onAccent : palette.muted
+          color: on ? segmented ? palette.onAccent : palette.accent : palette.muted
         });
       });
-      rememberLayout(details ? "channel-tabs" : "expression-tabs", bar, 7);
+      rememberLayout(segmented ? "expression-tabs" : "page-tabs", bar, 7);
+      return true;
+    }
+    function pickerHandle(row) {
+      const info = original(row);
+      if (!info?.horizontal || !(info.height > 0 && info.height <= 28) || row.children.length !== 1) return;
+      const grip = ui.node(row.children[0]), height = original(grip)?.height;
+      if (shellNode(grip) && !grip.children.length && height > 0 && height <= 6) return grip;
+    }
+    function expressionParts(anchor) {
+      for (let n = anchor, i = 0; n && n.id !== ui.root() && i < 12; n = parent(n), i++) {
+        const frame = n.children.length === 1 ? ui.node(n.children[0]) : n;
+        if (frame?.children.length !== 3) continue;
+        const [row, spacer, body] = children(frame);
+        const grip = pickerHandle(row);
+        if (!grip || kindOf(spacer) !== "stack" || spacer.children.length || body?.children.length !== 4) continue;
+        const [rail, field, grid, footer] = children(body);
+        if (rail?.children.length !== 1 || !original(field)?.horizontal || kindOf(grid) !== "stack" || !shellNode(footer)) continue;
+        return { sheet: parent(frame), grip, rail, field, grid, footer };
+      }
+    }
+    function paintExpression(node) {
+      const parts = expressionParts(node);
+      if (parts) {
+        const { sheet, grip, rail, field, grid, footer } = parts;
+        panelFill(sheet, palette.sheet, true);
+        ui.update(grip.id, { background: palette.handle, bg: 0 });
+        paintPanelTabs(rail, null, void 0, true);
+        paintPanelSearch(field, field);
+        panelFill(grid, palette.sheet);
+        const [viewport, fade] = children(grid);
+        if (viewport) panelFill(viewport, palette.sheet);
+        if (fade && !fade.children.length && original(fade)?.gradient && original(fade).height <= 12)
+          ui.update(fade.id, { ...gradients, background: 0 });
+        panelFill(footer, palette.sheet, true);
+        rememberLayout("expression-picker", sheet, 8);
+        return true;
+      }
+      if (expressionGrids.includes(node.accessibilityId)) panelFill(node, palette.sheet, true);
+      if (!expressionRoots.includes(node.accessibilityId) || !node.children.length) return false;
+      panelFill(node, palette.sheet, true);
+      for (const n of descendants(node, 3, 32)) {
+        const grip = pickerHandle(n);
+        if (grip) ui.update(grip.id, { background: palette.handle, bg: 0 });
+      }
+      rememberLayout("expression-picker", node, 8);
+      return false;
+    }
+    function searchPage(anchor) {
+      const named = panelAncestor(anchor, ["search-root", "search-screen"]);
+      if (named) return named;
+      for (let n = parent(anchor), i = 0; shellNode(n) && i < 9; n = parent(n), i++) {
+        if (n.accessibilityId && !panelSearch.includes(n.accessibilityId) && !searchRoots.includes(n.accessibilityId)) break;
+        if (n.children.length < 2 || original(n)?.horizontal) continue;
+        if (children(n).some((c) => !childOf(anchor, c.id) && c.id !== anchor.id && descendants(c, 3, 24).some((x) => ["hscroll", "list", "scroll"].includes(kindOf(x)) || original(x)?.role === "tablist" || original(x)?.role === "tab"))) return n;
+      }
+      return panelAncestor(anchor, searchRoots);
+    }
+    function searchTabStrip(n) {
+      if (searchBars.includes(n.accessibilityId) || original(n)?.role === "tablist") return true;
+      const row = original(n)?.horizontal && n.children.length >= 2 && !interactive(n) && children(n).filter((c) => original(c)?.role === "tab").length >= 2;
+      if (!row && kindOf(n) !== "hscroll") return false;
+      const items = descendants(n, 5, 44);
+      if (items.filter((c) => original(c)?.role === "tab").length >= 2) return true;
+      if (items.some((c) => kindOf(c) === "image")) return false;
+      const buttons = items.filter((c) => interactive(c) && actionLabel(c));
+      return buttons.length >= 2 && (buttons.some((c) => original(c)?.selected || c.checked) || items.some((c) => shellNode(c) && !c.children.length && original(c)?.height > 0 && original(c).height <= 3));
+    }
+    function paintSearchPage(anchor) {
+      const page = searchPage(anchor);
+      if (!page) return;
+      const field = ui.findDown(page.id, "search.input", 10);
+      const input = field != null ? ui.node(field) : null;
+      const box = input && searchBox(input);
+      const queue = [[page, 0]];
+      for (let i = 0; i < queue.length && i < 88; i++) {
+        const [n, depth] = queue[i], id = n.accessibilityId, kind = kindOf(n);
+        if (n.id === box?.id || panelSearch.includes(id)) continue;
+        if (searchTabStrip(n)) {
+          paintPanelTabs(n);
+          continue;
+        }
+        if (interactive(n) || ["image", "text", "input", "markup"].includes(kind)) continue;
+        if (id === "search-gradient") ui.update(n.id, { ...plainSurface, blur: null });
+        else panelFill(n, palette.canvas, n.id === page.id);
+        if (depth < 6 && !["list", "scroll", "hscroll"].includes(kind))
+          for (const kid of children(n).slice(0, 10)) queue.push([kid, depth + 1]);
+      }
+      if (input) paintPanelSearch(input, box);
+      rememberLayout("server-search", page, 7);
+      return !!input;
     }
     function paintPanel(node) {
       const name = node.accessibilityId || "";
       if (name.startsWith(memberMatch.prefix)) return paintMember(node);
-      if (panelSearch.includes(name)) return paintPanelSearch(node);
+      if (searchAnchors.includes(name)) return paintSearchPage(node);
+      if (panelSearch.includes(name)) {
+        if (name === "search.input" && paintSearchPage(node)) return;
+        if (["expression.search", "expression-search", "xp-search"].includes(name) && paintExpression(node)) return;
+        return paintPanelSearch(node);
+      }
       if (name.startsWith(segmentMatch.prefix) || tabBars.includes(name)) {
-        const bar = panelAncestor(node, tabBars);
+        const bar = panelBar(node);
         if (bar) paintPanelTabs(bar);
         return;
       }
-      const picker = expressionRoots.includes(name) || expressionGrids.includes(name);
-      const color = picker ? palette.sheet : palette.canvas;
+      if (expressionRoots.includes(name) || expressionGrids.includes(name) || name === "xp-handle") return paintExpression(node);
+      const color = palette.canvas;
       panelFill(node, color, true);
-      if (expressionGrids.includes(name)) return;
       const queue = [[node, 0]];
       for (let i = 0; i < queue.length && i < 90; i++) {
         const [n, depth] = queue[i];
@@ -3015,7 +3179,7 @@
           const id = n.accessibilityId || "";
           if (panelSearch.includes(id) || tabBars.includes(id) || panelShells.includes(id) || id.startsWith(memberMatch.prefix) || id.startsWith("message.")) continue;
           if (interactive(n)) {
-            if (!picker && actionLabel(n)) panelFill(n, palette.row);
+            if (actionLabel(n)) panelFill(n, palette.row);
             continue;
           }
           panelFill(n, color);
@@ -3024,30 +3188,24 @@
           for (const kid of children(n).slice(0, 12)) queue.push([kid, depth + 1]);
       }
       if (channelRoots.includes(name)) rememberLayout("channel-details", node, 6);
-      if (expressionRoots.includes(name)) rememberLayout("expression-picker", node, 6);
     }
     function refreshPanelPage(event) {
       const pages = ui.node(event.node);
+      if (pages?.accessibilityId === "search-pages") {
+        const page = searchPage(pages);
+        if (page) for (const owner of new Set(tabOwners.values())) {
+          const bar = ui.node(owner.id);
+          if (bar && childOf(bar, page.id)) paintPanelTabs(bar, null, event.payload?.index ?? event.payload);
+        }
+        return;
+      }
       if (pages?.accessibilityId !== "channel-details-pages") return;
       const root = panelAncestor(parent(pages), channelRoots);
       forLive("channel-details-tab-bar", (bar) => {
         if (!root || childOf(bar, root.id)) paintPanelTabs(bar, null, event.payload?.index ?? event.payload);
       });
     }
-    const pickerAnchors = [
-      ...expressionRoots,
-      "expression.search",
-      "xp.grid",
-      "xp-handle",
-      "expression-rail",
-      "media-grid",
-      "mk-photos",
-      "media-camera",
-      "mk-handle",
-      "mk-bar",
-      "media-empty-action",
-      { prefix: "expression.category:" }
-    ];
+    const pickerAnchors = ["media-grid", "mk-photos", "media-camera", "mk-handle", "mk-bar", "media-empty-action"];
     const pickerCorners = /* @__PURE__ */ new Map();
     function clearPickerCorners(all) {
       for (const [id, record] of pickerCorners) {
@@ -3074,7 +3232,7 @@
       return false;
     }
     function paintPicker(anchor, discovered = false) {
-      if (discovered && anchor.sheet != null || menuAncestor(anchor)) return;
+      if (discovered && anchor.sheet != null || menuAncestor(anchor) || panelAncestor(anchor, expressionRoots)) return;
       let branch = anchor;
       for (let depth = 0; branch && depth < 12; depth++, branch = parent(branch)) {
         const face = original(branch), host = parent(branch);
@@ -3085,9 +3243,7 @@
         if (discovered && ["composer", "guild.menu", menuRoot, messageMatch].some((match) => ui.findDown?.(branch.id, match, 7) != null)) continue;
         clearPickerCorners(false);
         if (pickerCorners.has(branch.id)) return true;
-        const expression = panelAncestor(anchor, expressionRoots) || expressionGrids.includes(anchor.accessibilityId);
-        if (expression) panelFill(branch, palette.sheet, true);
-        const inside = expression ? palette.sheet : face.fill ?? children(branch).map((n) => original(n)?.fill).find((color) => color != null) ?? palette.row;
+        const inside = face.fill ?? children(branch).map((n) => original(n)?.fill).find((color) => color != null) ?? palette.row;
         const child = branch.children[0];
         const removers = ["start", "end"].map((side) => ui.mount(
           branch.id,
@@ -3178,7 +3334,7 @@
       for (const page of inboxPages) patch(page, { ...flat, background: conversation.body });
       rules.push(ui.patchProps(requestActions, { addOn: ["appeared"] }));
       rules.push(ui.patchProps(profilePager, { addOn: ["appeared", "layout"] }));
-      for (const name of [...panelShells, ...tabBars, ...panelSearch])
+      for (const name of [...panelAnchors, ...dockSlots])
         rules.push(ui.patchProps(name, { addOn: ["appeared"] }));
       patch("composer", textField);
       patch(searchId, textField);
@@ -3248,6 +3404,8 @@
           }
           for (const name of [...headerNames, ...guildHeads]) forLive(name, (h) => rememberLayout(name, parent(parent(h)) || h));
           forLive(menuRoot, (h) => rememberLayout("message-menu", h));
+          for (const name of [...expressionRoots, ...tabBars, "search.input", "expression.search"]) forLive(name, paintPanel);
+          for (const name of dockSlots) forLive(name, paintUserDock);
           if (lastList != null) rememberLayout("chat-viewport", parent(ui.node(lastList)));
           for (const id of seenPanels.keys()) rememberLayout("channel-pane", parent(ui.node(id)));
         }
@@ -3255,7 +3413,7 @@
       copyLayout: {
         type: "button",
         title: "\u8907\u88FD\u4ECB\u9762\u7D50\u69CB",
-        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.21", layouts: Object.fromEntries(layouts) }))
+        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.22", layouts: Object.fromEntries(layouts) }))
       }
     });
     recordLayouts = settings.inspect === true;
@@ -3432,7 +3590,7 @@
     watchers.push(ui.onEvent("press", (e) => {
       const target = e.accessibilityId || menuTargets.get(e.node);
       const tapped = ui.node(e.node);
-      const bar = panelAncestor(tapped, tabBars);
+      const bar = panelBar(tapped);
       if (bar) paintPanelTabs(bar, tapped);
       if (tapped && profileSelection) {
         const pager = ui.node(profileSelection.pager);
@@ -3444,7 +3602,7 @@
       }
       if (target === "guild.menu" || target === "guild-title") openingGuild();
       else stopGuildWatch();
-      if (target === "composer.attachments" || target === "composer.expressions") openingPicker();
+      if (target === "composer.attachments") openingPicker();
       else stopPickerWatch();
       if (target === "message.actions.reply") {
         clearEditing();
@@ -3534,7 +3692,11 @@
           if (match === name || match.prefix && name.startsWith(match.prefix)) visit(item);
         }
       }
-      if (name && (panelShells.includes(name) || tabBars.includes(name) || panelSearch.includes(name))) {
+      if (dockSlots.includes(name)) {
+        const slot = ui.node(event.node);
+        if (slot?.accessibilityId === name) paintUserDock(slot);
+      }
+      if (panelAnchors.includes(name)) {
         const panel = ui.node(event.node);
         if (panel?.accessibilityId === name) paintPanel(panel);
       }
@@ -3560,7 +3722,7 @@
     }));
     if (ui.onSelected) watchers.push(ui.onSelected((snapshot) => {
       const n = ui.node(snapshot.id);
-      const bar = panelAncestor(n, tabBars);
+      const bar = panelBar(n);
       if (bar) return paintPanelTabs(bar);
       if (original(n)?.role === "radio") themeRadio(n);
       else if (isSocialTab(n)) refreshTabs(n);
@@ -3569,8 +3731,8 @@
       watchers.push(ui.onChecked((snapshot) => {
         const node = ui.node(snapshot.id);
         if (!node || typeof node.checked !== "boolean") return;
-        if (original(node)?.role === "tab" || node.accessibilityId?.startsWith(segmentMatch.prefix)) {
-          const bar = panelAncestor(node, tabBars);
+        if (tabOwners.has(node.id) || original(node)?.role === "tab" || node.accessibilityId?.startsWith(segmentMatch.prefix)) {
+          const bar = panelBar(node);
           if (bar) return paintPanelTabs(bar);
         }
         if (node.sheet != null && original(node)?.role === "switch" && !switchOwners.has(node.id)) guildOptions(node);
@@ -3595,6 +3757,11 @@
     }));
     watchers.push(ui.onEvent("focus", (event) => {
       const id = event.accessibilityId;
+      if (panelSearch.includes(id)) {
+        const field = ui.node(event.node);
+        if (field?.accessibilityId === id) paintPanel(field);
+        return;
+      }
       if (id !== "composer" && id !== searchId) return;
       const node = ui.node(event.node);
       if (node && node.accessibilityId === id) (id === searchId ? styleSearch : styleComposer)(node);
@@ -3612,6 +3779,7 @@
       finishDialogWatch();
       stopPickerWatch();
       clearPickerCorners(true);
+      tabOwners.clear();
       clearSurfaceTags(true);
       clearProfileFace();
       for (const id of categoryInsets.keys()) restoreCategory(id);
