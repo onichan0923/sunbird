@@ -69,7 +69,7 @@ onmessage=async({data:r})=>{
     build.addLibrary('libplm.so',await unpack(specs[r.abi]));
     build.addLibrary('libshadowhook_nothing.so',new Uint8Array(await (await get('./vendor/shadow-'+r.abi+'.so?v=0.9.0-r1')).arrayBuffer()));
     if(r.theme || r.recover){
-      const source=await (await get('./m3e-theme.js?v=0.11.23')).text();
+      const source=await (await get('./m3e-theme.js?v=0.11.24')).text();
       if(!/^\/\/ @permissions hooks\r?$/m.test(source))throw new Error('M3E 插件缺少 Hooks 權限宣告，請重新整理後再試。');
       // The runtime reads this line from the APK before looking up installed
       // JS. The token belongs to this APK so reopening it respects later choices.

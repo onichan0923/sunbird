@@ -1,5 +1,5 @@
 // @description Material 3 Expressive theme with Android system appearance and dynamic color.
-// @version 0.11.23
+// @version 0.11.24
 // @author onichan0923
 // @enabled false
 // @permissions hooks
@@ -982,6 +982,7 @@
       const backdrop = lane && children(lane).find((c) => c.id !== rail.id && original(c)?.horizontal && c.children.length === 2);
       if (!backdrop && states.every((v) => typeof v !== "boolean")) return;
       const track = backdrop && lane.children.length === 2 ? lane : rail;
+      clearTabFades(rail);
       if (track === lane) {
         const indicator = children(backdrop)[0];
         for (const n of descendants(backdrop, 3, 18)) {
@@ -1006,6 +1007,116 @@
         for (const n of descendants(tab, 4, 14)) if (kindOf(n) === "text")
           ui.update(n.id, { background: 0, bg: 0, color: checked ? palette.onAccent : palette.ink });
       });
+    }
+    const ownRoots = ["you-root", "you-frame-root", "you-app-frame"];
+    const ownAnchors = [
+      ...ownRoots,
+      "you-scroll",
+      "you-tabs",
+      "you-tab-pages",
+      "you-tab-pager",
+      "you-nav",
+      "you-bar",
+      "you_tab_settings_button",
+      "YouScreenClose",
+      "you.status_large_circle"
+    ];
+    function ownFrame(anchor) {
+      let frame = anchor, scrollFrame;
+      for (let n = anchor, i = 0; n && n.id !== ui.root() && i < 14; n = parent(n), i++) {
+        if (n.sheet !== anchor.sheet || kindOf(n) === "navigator" || ["main-tabs-frame-content", "profile-sheet"].includes(n.accessibilityId)) break;
+        if (ownRoots.includes(n.accessibilityId)) return n;
+        if (n.accessibilityId === "you-scroll" || kindOf(n) === "scroll") {
+          const host = parent(n);
+          scrollFrame = shellNode(host) && kindOf(host) === "stack" && host.sheet === n.sheet ? host : n;
+        }
+        frame = n;
+      }
+      return scrollFrame || frame;
+    }
+    function refreshOwnPages() {
+      const seen = /* @__PURE__ */ new Set();
+      for (const name of ownAnchors) forLive(name, (node) => paintOwnPage(node, seen));
+    }
+    function editProfileAction(node) {
+      if (!["view", "stack"].includes(kindOf(node)) || node.children.length > 4) return;
+      const parts = descendants(node, 5, 28);
+      const icon = parts.find((n) => kindOf(n) === "image");
+      if (!icon || parts.filter((n) => kindOf(n) === "text").length !== 1) return;
+      const host = parent(node);
+      let backing;
+      if (host && !interactive(host)) {
+        if (host.children.length === 1 && original(host)?.brandFill) backing = host;
+        else if (kindOf(host) === "stack" && host.children.length === 2)
+          backing = children(host).find((n) => n.id !== node.id && kindOf(n) === "stack" && !interactive(n) && !n.children.length && original(n)?.brandFill);
+      }
+      if (backing || parts.some((n) => original(n)?.brandFill) || icon.uri === "res://ic_mana_pencil")
+        return { node, backing };
+    }
+    function ownNavigation(row) {
+      if (!original(row)?.horizontal || row.children.length !== 4) return false;
+      const items = children(row);
+      if (!items.every((c) => actionIn(c) && actionLabel(c) && contains(c, (n) => kindOf(n) === "image", 5))) return false;
+      ui.update(row.id, { ...roundBacking(24), background: palette.row });
+      for (const item of items) {
+        const icon = descendants(item, 5, 24).find((n) => kindOf(n) === "image");
+        const action2 = actionIn(item);
+        ui.update(action2.id, { ...roundBacking(18), activeBackground: palette.pressed });
+        ui.update(actionLabel(item).id, { color: palette.ink });
+        if (icon) ui.update(icon.id, { tint: palette.ink });
+      }
+      return true;
+    }
+    function paintOwnPage(anchor, seen) {
+      const frame = ownFrame(anchor);
+      if (seen?.has(frame.id)) return;
+      seen?.add(frame.id);
+      const queue = [[frame, 0]], surfaces = [];
+      let bar, edit, themed;
+      for (let i = 0; i < queue.length && i < 180; i++) {
+        const [node, depth] = queue[i], id = node.accessibilityId || "", kind = kindOf(node);
+        if (depth > 16 || ["image", "text", "markup", "input", "navigator"].includes(kind) || /^(?:you-(?:avatar|banner|display-name|profile-menu|profile-more)|you\.status|profile-(?:banner|sheet|edit)|settings\.)/.test(id)) continue;
+        const info = original(node);
+        if (id === "you-tabs" || searchTabStrip(node)) {
+          bar ??= node;
+          continue;
+        }
+        if (ownNavigation(node)) continue;
+        if (kind === "hscroll" && id !== "you-tab-pages" && id !== "you-tab-pager") continue;
+        if (info?.gradient) {
+          if (info.gradientColors && (depth <= 2 || ownRoots.includes(id) || id === "you-scroll"))
+            themed = info.gradientColors;
+          if (!node.children.length) continue;
+        }
+        if (interactive(node) && kind !== "scroll" && kind !== "list") {
+          if (!edit && !panelAncestor(node, ["you-tab-pages", "you-tab-pager"]))
+            edit = editProfileAction(node);
+          if (info?.topLeft > 4 && info.height !== 16 && (node.children.length || id === "you-card"))
+            surfaces.push([node, palette.row]);
+          continue;
+        }
+        if (["view", "stack", "scroll", "list"].includes(kind) && !info?.gradient) {
+          const card = id === "you-card" || info?.topLeft > 5 && node.children.length && depth > 1;
+          if (depth === 0 || id === "you-scroll" || card || info?.opaque || info?.backplate)
+            surfaces.push([node, card ? palette.row : palette.canvas]);
+        }
+        for (const child of children(node).slice(0, 18)) queue.push([child, depth + 1]);
+      }
+      const colors = themed && {
+        track: mix(themed[0], profileInk(themed[1]), 0.16),
+        accent: themed[1],
+        onAccent: profileInk(themed[1])
+      };
+      if (!colors) for (const [node, tone] of surfaces)
+        panelFill(node, tone, node.id === frame.id || node.accessibilityId === "you-scroll");
+      if (edit) {
+        const skin = colors || palette;
+        if (edit.backing) ui.update(edit.backing.id, clearBacking());
+        paintButton(edit.node, skin.accent, skin.onAccent);
+        ui.update(edit.node.id, { ...roundBacking(22), background: skin.accent, activeBackground: mix(skin.accent, skin.onAccent, 0.12) });
+      }
+      if (bar) paintPanelTabs(bar, null, void 0, { own: true, colors });
+      rememberLayout("own-profile", frame, 10);
     }
     const profilePager = "profile-tab-pages";
     let profileSelection = null;
@@ -1183,6 +1294,7 @@
       const sheet = profileSheet(parts.column), custom = profileColors(parts, actions, sheet);
       const colors = custom ?? { ...palette, track: conversation.control };
       const { rail, entries, indicator } = parts;
+      clearTabFades(rail);
       let active = entries.findIndex((n) => original(n)?.selected === true || n.checked === true);
       if (Number.isInteger(index) && index >= 0 && index < entries.length) active = index;
       else if (active < 0) active = profileSelection?.pager === pager.id && profileSelection.first === entries[0].id ? profileSelection.index : 0;
@@ -1816,6 +1928,23 @@
       }
     }
     const noLine = { ...plainSurface, height: 0, minHeight: 0, opacity: 0 };
+    function clearAccountShade(row) {
+      const frame = parent(row);
+      if (kindOf(frame) !== "stack" || frame.children.length !== 2 || frame.children[1] !== row.id) return;
+      const plate = ui.node(frame.children[0]);
+      if (kindOf(plate) !== "stack" || interactive(plate) || plate.children.length !== 1) return;
+      const fill = ui.node(plate.children[0]), height = original(plate)?.height;
+      if (kindOf(fill) !== "stack" || interactive(fill) || fill.children.length || !(height >= 48 && height <= 64 && height <= original(frame)?.height)) return;
+      const surface = original(fill);
+      if (!surface?.opaque && !surface?.backplate && !surface?.gradient) return;
+      for (const layer of [plate, fill]) ui.update(layer.id, {
+        ...clearBacking(),
+        worklet: null,
+        opacity: 0,
+        activeOpacity: 0,
+        pointerEvents: "none"
+      });
+    }
     function paintUserDock(dock) {
       const queue = [[dock, 0]];
       for (let budget = 75; queue.length && budget > 0; budget--) {
@@ -1826,6 +1955,7 @@
         const hasIdentity = (c) => contains(c, (leaf) => /avatar|current.user|user.profile|user.status/i.test(leaf.accessibilityId || "") || kindOf(leaf) === "image", 3);
         const end = parts[parts.length - 1];
         if (parts.length >= 2 && original(n)?.horizontal && shellNode(end) && parts.slice(0, -1).some(hasIdentity) && parts.slice(0, -1).some(actionLabel) && contains(end, (c) => interactive(c) || /notif|inbox|bell/i.test(c.accessibilityId || ""), 3)) {
+          clearAccountShade(n);
           const clear = clearBacking();
           ui.update(n.id, { ...roundBacking(30), background: conversation.userBar });
           const bell = descendants(end, 3, 15).find((c) => shellNode(c) && interactive(c)) || end;
@@ -3036,6 +3166,15 @@
           ui.update(node.id, chip ? { ...roundBacking(12), background: palette.track, activeBackground: palette.pressed } : shape);
         }
       }
+      if (input?.accessibilityId === "search.input" && input.id !== box.id) {
+        for (let branch = input, i = 0; branch && branch.id !== box.id && i < 12; branch = parent(branch), i++) {
+          const frame = parent(branch);
+          if (!frame || frame.children.length !== 2 || frame.children[0] !== branch.id || !original(branch)?.horizontal || branch.children.length < 2) continue;
+          const overlay = ui.node(frame.children[1]);
+          if (kindOf(overlay) === "stack" && !overlay.children.length && !interactive(overlay))
+            ui.update(overlay.id, { ...clear, worklet: null, opacity: 0, activeOpacity: 0, pointerEvents: "none" });
+        }
+      }
       rememberLayout("panel-search", box, 12);
     }
     function segmentBar(segment) {
@@ -3048,6 +3187,30 @@
         if (items.length < 2) continue;
         const stack = parent(n);
         return kindOf(stack) === "stack" && stack.children.length === 2 && !expressionRoots.includes(stack.accessibilityId) ? stack : n;
+      }
+    }
+    function clearTabFades(bar) {
+      let scroll = bar;
+      for (let i = 0; scroll && i < 3 && kindOf(scroll) !== "hscroll"; i++) {
+        if (scroll.id === ui.root()) return;
+        scroll = parent(scroll);
+      }
+      if (kindOf(scroll) !== "hscroll") return;
+      ui.update(scroll.id, { scrollFade: [] });
+      for (let branch = scroll, i = 0; branch && i < 3; branch = parent(branch), i++) {
+        const host = parent(branch);
+        if (!shellNode(host) || host.children.length > 3 || interactive(host)) break;
+        const edges = children(host).filter((n) => n.id !== branch.id);
+        if (!edges.length) continue;
+        if (!edges.every((n) => ["stack", "view"].includes(kindOf(n)) && !interactive(n) && !n.children.length && original(n)?.gradient)) break;
+        for (const edge of edges) ui.update(edge.id, {
+          ...clearBacking(),
+          worklet: null,
+          opacity: 0,
+          activeOpacity: 0,
+          pointerEvents: "none"
+        });
+        break;
       }
     }
     const tabOwners = /* @__PURE__ */ new Map();
@@ -3063,7 +3226,7 @@
         if (n.accessibilityId?.startsWith(segmentMatch.prefix)) return segmentBar(n);
       }
     }
-    function paintPanelTabs(bar, pressed, page, picker = false) {
+    function paintPanelTabs(bar, pressed, page, mode) {
       const nodes = descendants(bar, 7, 90);
       let tabs = nodes.filter((n) => n.accessibilityId?.startsWith(segmentMatch.prefix));
       const hasSegments = tabs.length > 0;
@@ -3072,7 +3235,9 @@
       if (tabs.length < 2) return;
       const prior = tabOwners.get(tabs[0].id);
       const same = prior?.id === bar.id;
-      const segmented = picker || hasSegments || expressionBars.includes(bar.accessibilityId) || same && prior.segmented || !!panelAncestor(bar, expressionRoots);
+      const own = mode?.own ? mode : same && prior.own;
+      const skin = own?.colors || palette;
+      const segmented = !!own || mode === "picker" || hasSegments || expressionBars.includes(bar.accessibilityId) || same && prior.segmented || !!panelAncestor(bar, expressionRoots);
       const labels = tabs.map(actionLabel);
       const pressedIndex = pressed ? tabs.findIndex((t) => t.id === pressed.id || childOf(pressed, t.id)) : -1;
       const selected = tabs.findIndex((n) => original(n)?.selected ?? n.checked);
@@ -3080,15 +3245,18 @@
       let active = selected >= 0 ? selected : previous;
       if (pressedIndex >= 0) active = pressedIndex;
       else if (Number.isInteger(page) && page >= 0 && page < tabs.length) active = page;
-      else if (active < 0 && !segmented && bar.accessibilityId !== "channel-details-tab-bar") active = 0;
+      else if (active < 0 && (!segmented || own)) active = 0;
+      const scroll = nodes.find((n) => kindOf(n) === "hscroll");
+      clearTabFades(scroll || bar);
       if (tabOwners.size > 96) tabOwners.clear();
-      const owner = { id: bar.id, selected: tabs[active]?.id, segmented };
+      const owner = { id: bar.id, selected: tabs[active]?.id, segmented, own };
       const clear = { ...plainSurface, blur: null, activeBackground: 0 };
-      ui.update(bar.id, segmented ? segmentTrack() : { ...clear, background: palette.canvas });
+      ui.update(bar.id, segmented ? { ...segmentTrack(), background: own?.colors?.track ?? conversation.control } : { ...clear, background: palette.canvas });
       for (const n of nodes) {
         if (n.id === bar.id || tabs.includes(n) || !["view", "stack"].includes(kindOf(n))) continue;
         if (segmented && active >= 0) {
-          ui.update(n.id, clear);
+          const underline = own && !n.children.length && original(n)?.height > 0 && original(n).height <= 3;
+          ui.update(n.id, underline ? { ...clear, opacity: 0 } : clear);
         } else if (original(n)?.height > 0 && original(n).height <= 3 && !n.children.length) {
           if (original(n).brandFill || original(n).fill != null) ui.update(n.id, { background: palette.accent });
         } else if (!segmented) panelFill(n, 0);
@@ -3099,15 +3267,16 @@
         if (segmented && active >= 0) ui.update(tab.id, {
           ...clear,
           ...barRadii(22, 22),
-          background: on ? palette.accent : 0,
+          background: on ? skin.accent : 0,
           activeBackground: palette.pressed,
           radius: 22
         });
         if (labels[i] && active >= 0) ui.update(labels[i].id, {
-          color: on ? segmented ? palette.onAccent : palette.accent : palette.muted
+          worklet: null,
+          color: on ? segmented ? skin.onAccent : skin.accent : own?.colors ? profileInk(skin.track) : palette.muted
         });
       });
-      rememberLayout(segmented ? "expression-tabs" : "page-tabs", bar, 7);
+      rememberLayout(own ? "own-tabs" : segmented ? "expression-tabs" : "page-tabs", bar, 7);
       return true;
     }
     function pickerHandle(row) {
@@ -3134,7 +3303,7 @@
         const { sheet, grip, rail, field, grid, footer } = parts;
         panelFill(sheet, palette.sheet, true);
         ui.update(grip.id, { background: palette.handle, bg: 0 });
-        paintPanelTabs(rail, null, void 0, true);
+        paintPanelTabs(rail, null, void 0, "picker");
         paintPanelSearch(field, field);
         panelFill(grid, palette.sheet);
         const [viewport, fade] = children(grid);
@@ -3169,6 +3338,7 @@
       if (searchBars.includes(n.accessibilityId) || original(n)?.role === "tablist") return true;
       const row = original(n)?.horizontal && n.children.length >= 2 && !interactive(n) && children(n).filter((c) => original(c)?.role === "tab").length >= 2;
       if (!row && kindOf(n) !== "hscroll") return false;
+      if (["search-pages", "channel-details-pages", profilePager, "you-tab-pages", "you-tab-pager"].includes(n.accessibilityId)) return false;
       const items = descendants(n, 5, 44);
       if (items.filter((c) => original(c)?.role === "tab").length >= 2) return true;
       if (items.some((c) => kindOf(c) === "image")) return false;
@@ -3226,33 +3396,47 @@
         const [n, depth] = queue[i];
         if (n !== node) {
           const id = n.accessibilityId || "";
-          if (panelSearch.includes(id) || tabBars.includes(id) || panelShells.includes(id) || id.startsWith(memberMatch.prefix) || id.startsWith("message.")) continue;
-          if (interactive(n)) {
-            if (actionLabel(n)) panelFill(n, palette.row);
+          if (panelSearch.includes(id) || panelShells.includes(id) || id.startsWith(memberMatch.prefix) || id.startsWith("message.")) continue;
+          if (id === "channel-details-tab-bar" || searchTabStrip(n)) {
+            paintPanelTabs(n);
             continue;
           }
-          panelFill(n, color);
+          if (interactive(n)) {
+            if (depth <= 5 && actionLabel(n)) panelFill(n, palette.row);
+            continue;
+          }
+          if (depth <= 5) panelFill(n, color);
         }
-        if (depth < 5 && !["list", "image", "text", "markup", "input"].includes(kindOf(n)))
+        if (depth < 15 && ["navigator", "stack", "view", "scroll"].includes(kindOf(n)))
           for (const kid of children(n).slice(0, 12)) queue.push([kid, depth + 1]);
       }
       if (channelRoots.includes(name)) rememberLayout("channel-details", node, 6);
     }
     function refreshPanelPage(event) {
       const pages = ui.node(event.node);
-      if (pages?.accessibilityId === "search-pages") {
-        const page = searchPage(pages);
-        if (page) for (const owner of new Set(tabOwners.values())) {
-          const bar = ui.node(owner.id);
-          if (bar && childOf(bar, page.id)) paintPanelTabs(bar, null, event.payload?.index ?? event.payload);
-        }
-        return;
+      if (!pages) return;
+      const id = pages.accessibilityId;
+      const index = event.payload?.index ?? event.payload;
+      if (id === "channel-details-pages") {
+        const root = panelAncestor(parent(pages), channelRoots);
+        forLive("channel-details-tab-bar", (bar) => {
+          if (!root || childOf(bar, root.id)) paintPanelTabs(bar, null, index);
+        });
       }
-      if (pages?.accessibilityId !== "channel-details-pages") return;
-      const root = panelAncestor(parent(pages), channelRoots);
-      forLive("channel-details-tab-bar", (bar) => {
-        if (!root || childOf(bar, root.id)) paintPanelTabs(bar, null, event.payload?.index ?? event.payload);
-      });
+      if (!["channel-details-pages", "search-pages", "you-tab-pages", "you-tab-pager"].includes(id) && (id || kindOf(pages) !== "hscroll" || searchTabStrip(pages))) return;
+      const bars = [...new Set(tabOwners.values())].map((o) => ui.node(o.id)).filter(Boolean);
+      for (let n = pages, i = 0; n && i < 5; n = parent(n), i++) {
+        const host = parent(n);
+        if (!host || host.id === ui.root() || ["navigator", "hscroll", "list"].includes(kindOf(host))) break;
+        const match = bars.find((bar) => {
+          const lane = childOf(bar, host.id);
+          return lane && lane.id !== n.id && host.children.indexOf(lane.id) < host.children.indexOf(n.id);
+        });
+        if (match) {
+          if (match.accessibilityId !== "channel-details-tab-bar") paintPanelTabs(match, null, index);
+          return;
+        }
+      }
     }
     const mediaActions = ["mk-photos", "mk-poll", "mk-thread", "mk-apps", "mk-files"];
     const mediaBars = ["mk-bar", "mk-bar-wrap", "mk-accessories", "mk-footer"];
@@ -3447,7 +3631,7 @@
       for (const page of inboxPages) patch(page, { ...flat, background: conversation.body });
       rules.push(ui.patchProps(requestActions, { addOn: ["appeared"] }));
       rules.push(ui.patchProps(profilePager, { addOn: ["appeared", "layout"] }));
-      for (const name of [...panelAnchors, ...dockSlots, ...pickerAnchors])
+      for (const name of [...panelAnchors, ...dockSlots, ...pickerAnchors, ...ownAnchors])
         rules.push(ui.patchProps(name, { addOn: ["appeared"] }));
       patch("composer", textField);
       patch(searchId, textField);
@@ -3469,7 +3653,8 @@
       forLive("composer", styleComposer);
       forLive(contextCancel, styleContext);
       forLive(searchId, settingsFromSearch);
-      for (const [match, visit] of extraSurfaces) forLive(match, visit);
+      for (const [match, visit] of extraSurfaces) if (visit !== paintOwnPage) forLive(match, visit);
+      refreshOwnPages();
       forLive(messageMatch, styleChat);
       forLive({ prefix: "message.author:" }, photoOnly);
       for (const match of panelMatches) forLive(match, paintPanel);
@@ -3519,6 +3704,7 @@
           forLive(menuRoot, (h) => rememberLayout("message-menu", h));
           for (const name of [...expressionRoots, ...tabBars, "search.input", "expression.search"]) forLive(name, paintPanel);
           for (const name of dockSlots) forLive(name, paintUserDock);
+          refreshOwnPages();
           refreshPicker();
           if (lastList != null) rememberLayout("chat-viewport", parent(ui.node(lastList)));
           for (const id of seenPanels.keys()) rememberLayout("channel-pane", parent(ui.node(id)));
@@ -3527,7 +3713,7 @@
       copyLayout: {
         type: "button",
         title: "\u8907\u88FD\u4ECB\u9762\u7D50\u69CB",
-        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.23", layouts: Object.fromEntries(layouts) }))
+        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.24", layouts: Object.fromEntries(layouts) }))
       }
     });
     recordLayouts = settings.inspect === true;
@@ -3621,6 +3807,7 @@
       ...[...inboxPages, ...inboxRows, requestActions].map((n) => [n, inbox]),
       ["social-tabs", paintTabs],
       [profilePager, paintProfile],
+      ...ownAnchors.map((name) => [name, paintOwnPage]),
       ...["social-sensitive", "social-spam", "social-sharing", "social-servers", "social-pages", "social-pager", "privacy-request", "privacy-profile"].map((n) => [n, preferenceSection])
     ];
     for (const [match, visit] of extraSurfaces) watch(match, visit);
@@ -3769,6 +3956,7 @@
       if (editingMessage) forLive(contextCancel, paintEditedMessage);
       if (joinedBar && !ui.node(joinedBar.cancel)) clearEditing();
       const scrolled = ui.node(event.node);
+      if (kindOf(scrolled) === "hscroll" && searchTabStrip(scrolled)) clearTabFades(scrolled);
       if (scrolled && ["scroll", "list"].includes(kindOf(scrolled))) {
         for (let n = scrolled, d = 0; n && d < 10; n = parent(n), d++) {
           if (inboxPages.includes(n.accessibilityId)) {
@@ -3800,7 +3988,7 @@
         if (candidate && candidate.list == null && !menuAncestor(candidate) && (candidate.kind === "modal" || /^delete-message$|^alert-|^message\.(content|author|avatar|timestamp):/.test(name || ""))) maybeDialog(candidate);
       }
       if (joinedBar && !ui.node(joinedBar.cancel)) clearEditing();
-      if (name && (name === profilePager || name === "social-tabs" || name === "create-thread" || name === "empty-chat" || name === "guild-sheet" || dmControls.includes(name) || inboxPages.includes(name) || inboxRows.includes(name) || name.startsWith("request-actions-"))) {
+      if (name && (ownAnchors.includes(name) || name === profilePager || name === "social-tabs" || name === "create-thread" || name === "empty-chat" || name === "guild-sheet" || dmControls.includes(name) || inboxPages.includes(name) || inboxRows.includes(name) || name.startsWith("request-actions-"))) {
         const item = ui.node(event.node);
         if (item?.accessibilityId === name) for (const [match, visit] of extraSurfaces) {
           if (match === name || match.prefix && name.startsWith(match.prefix)) visit(item);
