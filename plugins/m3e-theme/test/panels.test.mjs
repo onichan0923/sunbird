@@ -331,6 +331,9 @@ for (const scoped of [false, true]) {
       assert.equal(styles.get(box.id).background, 0xff35292c);
       assert.equal(styles.get(box.id).radius, 22);
       assert.equal(styles.get(magnifier.id).tint, 0xffcfbfc2);
+      assert.equal(styles.get(stroke.id).opacity, 0);
+      assert.equal(styles.get(stroke.id).worklet, null);
+      assert.equal(styles.get(stroke.id).pointerEvents, "none");
       for (const n of [frame, scroll, terms, stroke, input]) {
         assert.equal(styles.get(n.id).focusBorderColor, 0);
         assert.equal(styles.get(n.id).borderWidth, 0);
@@ -415,4 +418,192 @@ test("attachment sheet follows the native handle and media rail without touching
   assert.equal(styles.get(bar.id).background, 0xfffff8f8);
   assert.equal(tags.has(face.id), false);
   for (const n of photos) assert.equal(styles.has(n.id), false);
+});
+
+test("360208 drawer clears only the nested 56dp backing behind the 60dp account row", () => {
+  const { root, add, notify, styles, onAppearance } = createChat();
+  const dock = add(root, "stack", "panels-dock-slot");
+  const frame = add(dock, "stack", null, {height:60});
+  const backing = add(frame, "stack", null, {height:56});
+  const shade = add(backing, "stack", "you-bar-card", stock);
+  const row = add(frame, "view", null, {horizontal:true});
+  const left = add(row, "stack");
+  const info = add(left, "stack", "you_bar_profile_button", {pressable:true,height:32});
+  const name = add(add(add(add(info, "stack", null, {height:56}), "view", null, {horizontal:true}), "view"), "view", null, {horizontal:true});
+  const label = add(name, "text");
+  const avatar = add(add(left, "stack", null, {height:60}), "stack", null, {pressable:true,height:60});
+  const mat = add(avatar, "stack", null, {...stock, height:60});
+  const image = add(avatar, "image", null, {height:60});
+  const status = add(add(avatar,"view",null,{height:20,horizontal:true}),"image",null,{height:14});
+  const ring = add(add(avatar,"stack",null,{height:62}),"view",null,{height:62});
+  const slot = add(row, "view", null, {horizontal:true,height:56});
+  const bell = add(slot, "view", "notifications", {pressable:true,horizontal:true});
+  const icon = add(add(add(bell,"stack"),"view"),"image");
+  const badge = add(add(bell, "view"),"view",null,{fill:0xffd51d34,height:16,horizontal:true});
+  const count = add(badge,"text");
+  notify(dock);
+  for (const layer of [backing, shade]) {
+    assert.equal(styles.get(layer.id).opacity, 0);
+    assert.equal(styles.get(layer.id).background, 0);
+    assert.equal(styles.get(layer.id).bg, 0);
+  }
+  assert.equal(styles.get(row.id).radius, 30);
+  onAppearance({dark:false});
+  assert.equal(styles.get(row.id).background, 0xfffae9ed);
+  assert.equal(styles.get(bell.id).radius, 22);
+  for (const n of [label, info, mat, image, status, ring, icon, badge, count]) assert.equal(styles.has(n.id), false);
+});
+
+function tabFixture(add, column) {
+  const wrapper = add(add(add(column,"view"),"view"),"stack");
+  const strip = add(wrapper,"view");
+  const bar = add(strip, "hscroll");
+  const row = add(bar,"view",null,{horizontal:true});
+  const buttons = Array.from({length:6}, () => add(row,"view",null,{horizontal:true,pressable:true}));
+  const labels = buttons.map(n=>add(n,"text"));
+  const indicator = add(row,"stack",null,{height:2,fill:0xff5865f2,brandFill:true});
+  const fade = add(strip,"stack",null,{gradient:true});
+  return {bar,buttons,labels,indicator,fade};
+}
+
+for (const channel of [false,true]) {
+  test("a tab strip clears its adjacent grey fade but keeps its underline and photos, details="+channel, () => {
+    const { root, add, notify, styles, events, onAppearance } = createChat();
+    const page = add(root, "view", channel ? "channel.details" : "search-root", stock);
+    let frame=page;
+    if (channel) for (const kind of ["view","navigator","view","stack","view","view"]) frame=add(frame,kind);
+    const column = add(frame,"view");
+    const header = add(column,"view",null,{horizontal:true});
+    if (!channel) add(header, "input", "search.input");
+    const {bar,buttons,labels,indicator,fade} = tabFixture(add,column);
+    const pages = add(column, "hscroll",channel ? "channel-details-pages" : "search-pages");
+    const gallery = add(add(pages,"view"),"view");
+    const photos = add(gallery,"hscroll");
+    const image = add(photos,"image");
+    const photoFade = add(gallery,"stack",null,{gradient:true});
+    notify(page);
+    assert.equal(styles.get(fade.id).opacity, 0);
+    assert.equal(styles.get(fade.id).gradient, null);
+    assert.equal(styles.get(bar.id).scrollFade.length, 0);
+    assert.equal(styles.get(indicator.id).background, 0xffefb3c5);
+    assert.equal(styles.get(indicator.id).worklet, undefined);
+    assert.equal(styles.get(labels[0].id).color, 0xffefb3c5);
+    assert.equal(styles.get(labels[0].id).worklet, null);
+    events.get("press")({node:buttons[1].id});
+    assert.equal(styles.get(labels[1].id).color, 0xffefb3c5);
+    events.get("pageSelect")({node:pages.id,payload:{index:3}});
+    assert.equal(styles.get(labels[3].id).color, 0xffefb3c5);
+    styles.delete(fade.id);
+    events.get("scrollSettle")({node:bar.id});
+    assert.equal(styles.get(fade.id).opacity, 0);
+    onAppearance({dark:false});
+    assert.equal(styles.get(labels[3].id).color, 0xff814d5f);
+    for (const n of [image,photoFade]) assert.equal(styles.has(n.id),false);
+  });
+}
+
+test("focused server search masks the native outline without hiding the input or chip", () => {
+  const { root, add, notify, styles, events, onAppearance } = createChat();
+  const screen = add(root,"stack","search-root");
+  const header = add(screen,"view",null,{horizontal:true});
+  add(header,"view",null,{pressable:true});
+  const field = add(header,"view");
+  const row = add(add(field,"view"),"view");
+  const content = add(row,"view",null,{horizontal:true});
+  add(content,"image");
+  const terms = add(content,"view",null,{horizontal:true});
+  const chip = add(terms,"view","search-chip",{pressable:true});
+  const input = add(terms,"input","search.input");
+  const outline = add(row,"stack");
+  add(header,"view","search.filters",{pressable:true});
+  notify(input);
+  events.get("focus")({node:input.id,accessibilityId:"search.input"});
+  assert.equal(styles.get(outline.id).opacity,0);
+  assert.equal(styles.get(input.id).selectionColor,0xffefb3c5);
+  assert.equal(styles.get(input.id).opacity,undefined);
+  assert.equal(styles.get(chip.id).opacity,undefined);
+  onAppearance({dark:false});
+  assert.equal(styles.get(outline.id).opacity,0);
+  assert.equal(styles.get(input.id).selectionColor,0xff814d5f);
+});
+
+for (const named of [true, false]) {
+  test("personal profile handles its own pager, edit control, shortcuts and personal artwork, named="+named, () => {
+    const { root, add, notify, styles, events, onAppearance } = createChat();
+    const elsewhere = add(root, "view", "profile-sheet", stock);
+    const frame = add(root, "stack", named ? "you-frame-root" : null, stock);
+    const scroll = add(frame, "scroll", named ? "you-scroll" : null, stock);
+    const column = add(scroll, "view", null, stock);
+    const header = add(column, "view");
+    const banner = add(header, "stack", "you-banner-color", {fill:0xffc48080,height:120});
+    const avatar = add(header, "image", "you-avatar-large");
+    const displayName = add(header, "text", "you-display-name");
+    const edit = add(header,"view",null,{pressable:true, horizontal:true, ...stock, brandFill:true,fill:0xff5865f2});
+    const pencil = add(edit,"image");
+    const caption = add(edit,"text");
+    const {bar,labels,buttons,indicator,fade} = tabFixture(add,column);
+    const pages = add(add(column,"view"), "hscroll","you-tab-pages");
+    const page = add(add(pages,"view",null,{horizontal:true}),"view");
+    const card = add(page,"view",null,{...stock,topLeft:16});
+    const friend = add(card,"image");
+    const nav = add(frame, "view", named ? "you-nav" : null, { ...stock, horizontal:true });
+    const icons = Array.from({length:4}, (_,i) => {
+      const n = add(nav,"view",i===3?"you_tab_settings_button":null,{pressable:true});
+      const icon = add(n,"image");
+      add(n,"text");
+      return icon;
+    });
+    const alert = add(icons[0], "view", null, {height:6,fill:0xffeb3030});
+    notify(pages);
+    assert.equal(styles.get(edit.id).background, 0xffefb3c5);
+    assert.equal(styles.get(caption.id).color, 0xff4b2733);
+    assert.equal(styles.get(pencil.id).tint, 0xff4b2733);
+    assert.equal(styles.get(scroll.id).background, 0xff22171a);
+    assert.equal(styles.get(card.id).background, 0xff35292c);
+    assert.equal(styles.get(nav.id).background, 0xff35292c);
+    assert.equal(styles.get(icons[2].id).tint, 0xfff1dfe3);
+    assert.equal(styles.get(fade.id).opacity,0);
+    assert.equal(styles.get(indicator.id).opacity,0);
+    assert.equal(styles.get(buttons[0].id).background,0xffefb3c5);
+    events.get("press")({node:buttons[1].id});
+    assert.equal(styles.get(labels[1].id).color,0xff4b2733);
+    events.get("pageSettle")({node:pages.id,payload:{index:2}});
+    assert.equal(styles.get(buttons[2].id).background,0xffefb3c5);
+    assert.equal(styles.get(buttons[1].id).background,0);
+    onAppearance({dark:false});
+    assert.equal(styles.get(buttons[2].id).background,0xff814d5f);
+    assert.equal(styles.get(nav.id).background,0xfffff8f8);
+    assert.equal(styles.get(edit.id).background,0xff814d5f);
+    for (const n of [elsewhere,banner,avatar,displayName,friend,alert]) assert.equal(styles.has(n.id),false);
+  });
+}
+
+test("personal profile keeps a custom palette and clears a separate edit backing", () => {
+  const { root, add, notify, styles, events } = createChat();
+  const frame = add(root,"stack","you-frame-root",{gradient:true,gradientColors:[0xff1b3024,0xffbcfcd0]});
+  const scroll = add(frame,"scroll","you-scroll");
+  const column = add(scroll,"view");
+  const header = add(add(column,"view"),"view");
+  const identity = add(header,"view","you.status_large_circle",stock);
+  const wrapper = add(header,"stack");
+  const backdrop = add(wrapper,"stack",null,{brandFill:true,fill:0xff5865f2});
+  const edit = add(wrapper,"stack",null,{pressable:true});
+  const pencil = add(edit,"image");
+  const caption = add(edit,"text");
+  const {labels,buttons} = tabFixture(add,column);
+  const pages = add(column, "hscroll", "you-tab-pages");
+  const body = add(pages,"view",null,stock);
+  const gallery = add(body,"hscroll");
+  add(gallery,"image");
+  notify(pages);
+  assert.equal(styles.get(edit.id).background,0xffbcfcd0);
+  assert.equal(styles.get(caption.id).color,0xff000000);
+  assert.equal(styles.get(pencil.id).tint,0xff000000);
+  assert.equal(styles.get(backdrop.id).background,0);
+  assert.equal(styles.get(buttons[0].id).background,0xffbcfcd0);
+  events.get("pageSelect")({node:pages.id,payload:1});
+  events.get("pageSettle")({node:gallery.id,payload:2});
+  assert.equal(styles.get(buttons[1].id).background,0xffbcfcd0);
+  assert.equal(styles.get(labels[1].id).color,0xff000000);
+  for (const n of [frame,identity,body,gallery]) assert.equal(styles.has(n.id),false);
 });
