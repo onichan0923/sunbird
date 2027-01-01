@@ -1,4 +1,4 @@
-import init,{Build} from './vendor/patcher_web.js?v=0.8.4-r1';
+import init,{Build} from './vendor/patcher_web.js?v=0.9.0-r1';
 import {addNameFonts} from './name-fonts.js?v=0.4.1';
 
 const tracker='https://tracker.vendetta.rocks/tracker/download/';
@@ -42,7 +42,7 @@ async function input(build,r){
     for(const file of r.files){report('讀取 '+file.name+'…');build.addApk(new Uint8Array(await file.arrayBuffer()));}
     return;
   }
-  const hashes=await (await get('./split-hashes.json?v=0.8.4-r1')).json();
+  const hashes=await (await get('./split-hashes.json?v=0.9.0-r1')).json();
   build.addApk(await split(r.version,'base',hashes));
   build.addApk(await split(r.version,r.abi==='arm64'?'config.arm64_v8a':'config.armeabi_v7a',hashes));
   const order=Object.keys(dpi).sort((a,b)=>Math.abs(dpi[a]-dpi[r.density])-Math.abs(dpi[b]-dpi[r.density])||dpi[b]-dpi[a]);
@@ -61,15 +61,15 @@ async function input(build,r){
 onmessage=async({data:r})=>{
   let build;
   try{
-    const specs=await (await get('./loaders.json?v=0.8.4-r1')).json();
+    const specs=await (await get('./loaders.json?v=0.9.0-r1')).json();
     await init({module_or_path:await unpack(specs.wasm)});
     build=new Build();
     await input(build,r);
     report('加入系統外觀執行檔…');
     build.addLibrary('libplm.so',await unpack(specs[r.abi]));
-    build.addLibrary('libshadowhook_nothing.so',new Uint8Array(await (await get('./vendor/shadow-'+r.abi+'.so?v=0.8.4-r1')).arrayBuffer()));
+    build.addLibrary('libshadowhook_nothing.so',new Uint8Array(await (await get('./vendor/shadow-'+r.abi+'.so?v=0.9.0-r1')).arrayBuffer()));
     if(r.theme || r.recover){
-      const source=await (await get('./m3e-theme.js?v=0.11.20')).text();
+      const source=await (await get('./m3e-theme.js?v=0.11.21')).text();
       if(!/^\/\/ @permissions hooks\r?$/m.test(source))throw new Error('M3E 插件缺少 Hooks 權限宣告，請重新整理後再試。');
       // The runtime reads this line from the APK before looking up installed
       // JS. The token belongs to this APK so reopening it respects later choices.
@@ -84,7 +84,7 @@ onmessage=async({data:r})=>{
     }
     for(const name of r.official ?? []){
       if(!/^[a-z0-9-]+$/.test(name)||used.has(name))throw new Error('原版插件名稱無效或重複：'+name);
-      const url='./official/v0.8.4/'+name;
+      const url='./official/v0.9.0/'+name;
       if(['platform-indicators','message-logger','reviewdb','fakenitro'].includes(name)){
         build.addPlugin(name,await (await get(url+'.js')).text());
       }else{

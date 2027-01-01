@@ -1,4 +1,10 @@
 {
+  "android/360208/base.apk": "8768d24794fd998277d7d5efd8b8489716bbad493442b085c9951b4c955aae4e",
+  "android/360208/config.arm64_v8a.apk": "5108a12d1e3b7874186c87c2a212829bbb0bf3388ac14c645df06810926009d8",
+  "android/360208/config.armeabi_v7a.apk": "e94d38fcc016f8d0358be019ba9ba51410dec103906d7b0739cb73d2a50dde60",
+  "android/360208/config.hdpi.apk": "123de55cef1ea60a771ccac9584a8b5c2f3498c26062febbc36fe81ee71c0ecc",
+  "android/360208/config.xxhdpi.apk": "98728971a78f603a50ef5c946679eccc6c233ff2e5fb2eafe311174f64521fad",
+  "android/360208/config.en.apk": "fc24a3c26dd38387689f915cf23488cd43689df84871dc56a13a9522ca54047d",
   "android/359211/base.apk": "bcc6fcc04e9f772469ddd308a54eb54516b0ab7deccbd4ed6ada985786667f52",
   "android/359211/config.arm64_v8a.apk": "287f15e76cf4da8bb58e9949430354da1cf3a3ad37dc64178f7b43df9aa771ec",
   "android/359211/config.armeabi_v7a.apk": "8cc612c03ec7924e49774815dbd8a4c1d2614b63b5285b58281626eff978add7",

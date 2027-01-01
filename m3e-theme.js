@@ -1,5 +1,5 @@
 // @description Material 3 Expressive theme with Android system appearance and dynamic color.
-// @version 0.11.20
+// @version 0.11.21
 // @author onichan0923
 // @enabled false
 // @permissions hooks
@@ -2909,7 +2909,133 @@
       }
       if (isRoot) rememberLayout("inbox", root);
     }
+    const expressionRoots = ["xp-sheet", "xp-sheet-content", "xp-content"];
+    const expressionGrids = ["xp.grid", "xp-grid", "xp-gif", "expression-rail"];
+    const channelRoots = ["channel.details", "channel-details", "channel-details-pages"];
+    const memberMatch = { prefix: "channel.details.member:" };
+    const segmentMatch = { prefix: "xp-tabs-control:segment:" };
+    const tabBars = ["xp-tabs-control", "xp-tabs", "channel-details-tab-bar"];
+    const panelSearch = ["expression.search", "expression-search", "xp-search", "channel-details-search-bar"];
+    const detailHeader = ["channel-details-header", "channel-details-nav-bar", "channel-details-information"];
+    const panelShells = [...expressionRoots, ...expressionGrids, ...channelRoots, ...detailHeader];
+    const panelMatches = [...panelShells, ...panelSearch, ...tabBars, segmentMatch, memberMatch];
+    function panelAncestor(node, names) {
+      for (let n = node, i = 0; n && i < 12; n = parent(n), i++)
+        if (names.includes(n.accessibilityId)) return n;
+      return null;
+    }
+    function panelFill(node, color, force = false) {
+      const s = original(node), fill = s?.fill;
+      if (!s || s.gradient || !["view", "stack", "scroll", "list", "hscroll"].includes(kindOf(node))) return;
+      if (fill != null ? !neutralSurface(fill) : !force) return;
+      ui.update(node.id, { background: color, bg: 0, blur: null });
+    }
+    function paintMember(row) {
+      for (let n = row, i = 0; n && i < 7 && n.id !== ui.root(); n = parent(n), i++) {
+        if (channelRoots.includes(n.accessibilityId)) break;
+        const list = ["list", "scroll"].includes(kindOf(n));
+        panelFill(n, list ? palette.canvas : palette.row, n === row && !original(n)?.gradient);
+        if (list || n.children.length > 3 || n !== row && n.accessibilityId) break;
+      }
+    }
+    function paintPanelSearch(anchor) {
+      const box = panelAncestor(anchor, ["xp-search", "expression-search", "channel-details-search-bar"]) || anchor;
+      for (const node of descendants(box, 4, 22)) {
+        if (kindOf(node) === "input" || node.accessibilityId === "expression.search") {
+          ui.update(node.id, {
+            ...flat,
+            background: node.id === box.id ? palette.row : 0,
+            radius: 22,
+            color: palette.ink,
+            placeholderColor: palette.muted,
+            selectionColor: palette.accent
+          });
+        } else if (kindOf(node) === "text") ui.update(node.id, { color: palette.muted });
+        else if (kindOf(node) === "image") ui.update(node.id, { tint: palette.muted });
+        else if (node.id === box.id || original(node)?.fill != null)
+          ui.update(node.id, { ...plainSurface, background: palette.row, radius: 22, blur: null });
+      }
+    }
+    function paintPanelTabs(bar, pressed, page) {
+      const nodes = descendants(bar, 7, 90);
+      const details = bar.accessibilityId === "channel-details-tab-bar";
+      let tabs = nodes.filter((n) => n.accessibilityId?.startsWith(segmentMatch.prefix));
+      if (!tabs.length) tabs = nodes.filter((n) => original(n)?.role === "tab");
+      if (!tabs.length) tabs = nodes.filter((n) => interactive(n) && actionLabel(n));
+      if (tabs.length < 2) return;
+      const labels = tabs.map(actionLabel);
+      const pressedIndex = pressed ? tabs.findIndex((t) => t.id === pressed.id || childOf(pressed, t.id)) : -1;
+      const selected = tabs.findIndex((n) => original(n)?.selected ?? n.checked);
+      const active = pressedIndex >= 0 ? pressedIndex : Number.isInteger(page) && page >= 0 && page < tabs.length ? page : selected;
+      ui.update(bar.id, {
+        ...plainSurface,
+        background: details ? palette.canvas : palette.row,
+        blur: null,
+        radius: details ? 0 : 24
+      });
+      for (const n of nodes) {
+        if (n.id === bar.id || tabs.includes(n) || !shellNode(n)) continue;
+        if (original(n)?.height > 0 && original(n).height <= 3 && !n.children.length) {
+          if (original(n).brandFill) ui.update(n.id, { background: palette.accent });
+        } else if (original(n)?.fill != null && (details || active >= 0))
+          panelFill(n, 0);
+      }
+      tabs.forEach((tab, i) => {
+        const on = i === active;
+        if (!details && active >= 0) ui.update(tab.id, {
+          ...plainSurface,
+          blur: null,
+          background: on ? palette.accent : 0,
+          activeBackground: palette.pressed,
+          radius: 22
+        });
+        if (labels[i] && active >= 0) ui.update(labels[i].id, {
+          color: on ? details ? palette.accent : palette.onAccent : palette.muted
+        });
+      });
+      rememberLayout(details ? "channel-tabs" : "expression-tabs", bar, 7);
+    }
+    function paintPanel(node) {
+      const name = node.accessibilityId || "";
+      if (name.startsWith(memberMatch.prefix)) return paintMember(node);
+      if (panelSearch.includes(name)) return paintPanelSearch(node);
+      if (name.startsWith(segmentMatch.prefix) || tabBars.includes(name)) {
+        const bar = panelAncestor(node, tabBars);
+        if (bar) paintPanelTabs(bar);
+        return;
+      }
+      const picker = expressionRoots.includes(name) || expressionGrids.includes(name);
+      const color = picker ? palette.sheet : palette.canvas;
+      panelFill(node, color, true);
+      if (expressionGrids.includes(name)) return;
+      const queue = [[node, 0]];
+      for (let i = 0; i < queue.length && i < 90; i++) {
+        const [n, depth] = queue[i];
+        if (n !== node) {
+          const id = n.accessibilityId || "";
+          if (panelSearch.includes(id) || tabBars.includes(id) || panelShells.includes(id) || id.startsWith(memberMatch.prefix) || id.startsWith("message.")) continue;
+          if (interactive(n)) {
+            if (!picker && actionLabel(n)) panelFill(n, palette.row);
+            continue;
+          }
+          panelFill(n, color);
+        }
+        if (depth < 5 && !["list", "image", "text", "markup", "input"].includes(kindOf(n)))
+          for (const kid of children(n).slice(0, 12)) queue.push([kid, depth + 1]);
+      }
+      if (channelRoots.includes(name)) rememberLayout("channel-details", node, 6);
+      if (expressionRoots.includes(name)) rememberLayout("expression-picker", node, 6);
+    }
+    function refreshPanelPage(event) {
+      const pages = ui.node(event.node);
+      if (pages?.accessibilityId !== "channel-details-pages") return;
+      const root = panelAncestor(parent(pages), channelRoots);
+      forLive("channel-details-tab-bar", (bar) => {
+        if (!root || childOf(bar, root.id)) paintPanelTabs(bar, null, event.payload?.index ?? event.payload);
+      });
+    }
     const pickerAnchors = [
+      ...expressionRoots,
       "expression.search",
       "xp.grid",
       "xp-handle",
@@ -2959,7 +3085,9 @@
         if (discovered && ["composer", "guild.menu", menuRoot, messageMatch].some((match) => ui.findDown?.(branch.id, match, 7) != null)) continue;
         clearPickerCorners(false);
         if (pickerCorners.has(branch.id)) return true;
-        const inside = face.fill ?? children(branch).map((n) => original(n)?.fill).find((color) => color != null) ?? palette.row;
+        const expression = panelAncestor(anchor, expressionRoots) || expressionGrids.includes(anchor.accessibilityId);
+        if (expression) panelFill(branch, palette.sheet, true);
+        const inside = expression ? palette.sheet : face.fill ?? children(branch).map((n) => original(n)?.fill).find((color) => color != null) ?? palette.row;
         const child = branch.children[0];
         const removers = ["start", "end"].map((side) => ui.mount(
           branch.id,
@@ -3050,6 +3178,8 @@
       for (const page of inboxPages) patch(page, { ...flat, background: conversation.body });
       rules.push(ui.patchProps(requestActions, { addOn: ["appeared"] }));
       rules.push(ui.patchProps(profilePager, { addOn: ["appeared", "layout"] }));
+      for (const name of [...panelShells, ...tabBars, ...panelSearch])
+        rules.push(ui.patchProps(name, { addOn: ["appeared"] }));
       patch("composer", textField);
       patch(searchId, textField);
       patch("search.entry", { background: 0, activeBackground: palette.ripple, radius: 20, activeRadius: 20.5 });
@@ -3073,6 +3203,7 @@
       for (const [match, visit] of extraSurfaces) forLive(match, visit);
       forLive(messageMatch, styleChat);
       forLive({ prefix: "message.author:" }, photoOnly);
+      for (const match of panelMatches) forLive(match, paintPanel);
       for (const name of pickerAnchors) forLive(name, paintPicker);
       for (const name of ["date-divider", "unread-divider"]) forLive(name, clearLabelRules);
       forLive(menuMatch, styleMenu);
@@ -3124,7 +3255,7 @@
       copyLayout: {
         type: "button",
         title: "\u8907\u88FD\u4ECB\u9762\u7D50\u69CB",
-        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.20", layouts: Object.fromEntries(layouts) }))
+        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.21", layouts: Object.fromEntries(layouts) }))
       }
     });
     recordLayouts = settings.inspect === true;
@@ -3230,6 +3361,7 @@
         }
       }
     });
+    for (const match of panelMatches) watch(match, paintPanel);
     for (const name of pickerAnchors) watch(name, paintPicker);
     watch({ prefix: "message.author:" }, photoOnly);
     watch(searchId, settingsFromSearch);
@@ -3300,6 +3432,8 @@
     watchers.push(ui.onEvent("press", (e) => {
       const target = e.accessibilityId || menuTargets.get(e.node);
       const tapped = ui.node(e.node);
+      const bar = panelAncestor(tapped, tabBars);
+      if (bar) paintPanelTabs(bar, tapped);
       if (tapped && profileSelection) {
         const pager = ui.node(profileSelection.pager);
         const parts = pager?.accessibilityId === profilePager && profileTabs(pager);
@@ -3327,6 +3461,7 @@
       } else if (editLayer && !ui.node(editLayer.cancel)) clearEditing();
     }));
     function profilePage(event) {
+      refreshPanelPage(event);
       forLive(profilePager, (pager) => {
         const target = ui.node(event.node);
         const isPager = target && (target.id === pager.id || target.accessibilityId === "profile-tab-pager" && (childOf(target, pager.id) || childOf(pager, target.id)));
@@ -3399,6 +3534,10 @@
           if (match === name || match.prefix && name.startsWith(match.prefix)) visit(item);
         }
       }
+      if (name && (panelShells.includes(name) || tabBars.includes(name) || panelSearch.includes(name))) {
+        const panel = ui.node(event.node);
+        if (panel?.accessibilityId === name) paintPanel(panel);
+      }
       if (name !== searchId && name !== "composer" && name !== menuRoot && !toolNames.includes(name) && !/^settings-.+-title$/.test(name || "")) return;
       const node = ui.node(event.node);
       if (!node || node.accessibilityId !== name) return;
@@ -3421,6 +3560,8 @@
     }));
     if (ui.onSelected) watchers.push(ui.onSelected((snapshot) => {
       const n = ui.node(snapshot.id);
+      const bar = panelAncestor(n, tabBars);
+      if (bar) return paintPanelTabs(bar);
       if (original(n)?.role === "radio") themeRadio(n);
       else if (isSocialTab(n)) refreshTabs(n);
     }));
@@ -3428,6 +3569,10 @@
       watchers.push(ui.onChecked((snapshot) => {
         const node = ui.node(snapshot.id);
         if (!node || typeof node.checked !== "boolean") return;
+        if (original(node)?.role === "tab" || node.accessibilityId?.startsWith(segmentMatch.prefix)) {
+          const bar = panelAncestor(node, tabBars);
+          if (bar) return paintPanelTabs(bar);
+        }
         if (node.sheet != null && original(node)?.role === "switch" && !switchOwners.has(node.id)) guildOptions(node);
         const reactionAnchor = reactionRows.has(node.id) && ui.node(reactionRows.get(node.id));
         if (reactionAnchor) paintReactions(messageColumn(reactionAnchor) || parent(reactionAnchor), reactionAnchor);

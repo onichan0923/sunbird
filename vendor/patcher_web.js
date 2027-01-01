@@ -221,6 +221,18 @@ export class Build {
             throw takeFromExternrefTable0(ret[0]);
         }
     }
+    /**
+     * A PNG to show as the launcher icon instead of Discord's.
+     * @param {Uint8Array | number[]} png
+     */
+    setIcon(png) {
+        const ptr0 = passArray8ToWasm0(png, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.build_setIcon(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
 }
 if (Symbol.dispose) Build.prototype[Symbol.dispose] = Build.prototype.free;
 
@@ -293,6 +305,18 @@ export class IpaBuild {
             throw takeFromExternrefTable0(ret[1]);
         }
         return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * A PNG to show as the app's icon instead of Discord's.
+     * @param {Uint8Array | number[]} png
+     */
+    setIcon(png) {
+        const ptr0 = passArray8ToWasm0(png, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ipabuild_setIcon(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * @param {Uint8Array | number[]} bytes
