@@ -45,12 +45,19 @@ pub struct NodeInfo {
    pub id:               i32,
    pub kind:             Option<String>,
    pub checked:          Option<bool>,
+   pub uri:              Option<String>,
+   pub text:             Option<String>,
    pub accessibility_id: Option<String>,
    pub parent:           Option<i32>,
    pub children:         Vec<i32>,
    pub sheet:            Option<i32>,
    pub list:             Option<i32>,
    pub on:               Vec<String>,
+}
+
+/// Tracks every UI batch so raw view queries see the current tree.
+pub fn track_all_batches() {
+   ACTIVE.store(true, Ordering::Release);
 }
 
 /// Registers a raw node creation watcher (`phoenix.ui.onNode`).
@@ -167,6 +174,8 @@ impl Patches {
          id,
          checked: self.mirror.checked(id),
          kind: self.mirror.kind(id).map(|k| k.as_str().to_owned()),
+         uri: self.mirror.uri(id).map(str::to_owned),
+         text: self.mirror.text(id).map(str::to_owned),
          accessibility_id: self.mirror.accessibility_id(id).map(str::to_owned),
          parent: self.mirror.parent(id),
          children: self.mirror.kids(id).to_vec(),
@@ -207,7 +216,7 @@ mod tests {
       js.with(|ctx| {
          assert!(ctx.store_userdata(Mobile::default()).is_ok());
          let ui = Object::new(ctx.clone()).unwrap();
-         view::add_view_hooks(&ctx, "theme", &ui).unwrap();
+         view::add_view_hooks(&ctx, "theme", &ui, true).unwrap();
          view::add_view_queries(&ctx, &ui).unwrap();
          ctx.globals().set("ui", ui).unwrap();
          ctx.eval::<(), _>(
@@ -258,7 +267,7 @@ mod tests {
             f.call::<_, ()>((view::node_info_object(&ctx, &info).unwrap(),))
                .unwrap();
             assert!(
-               ctx.eval::<bool, _>("last === ui.node(801).checked && ui.node(801).kind == null")
+               ctx.eval::<bool, _>("last === ui.node(801).checked && ui.node(801).kind === 'view'")
                   .unwrap()
             );
             assert_eq!(ctx.eval::<bool, _>("last").unwrap(), checked);

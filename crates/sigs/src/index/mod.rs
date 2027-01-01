@@ -244,6 +244,13 @@ impl<'img> Index<'img> {
          // `Op::Other`.
          match step.native {
             op::Native::Arm64(Insn::Br { .. }) => {
+               // A `match` ends its head in `br` too, to its own cases.
+               if steps
+                  .iter()
+                  .any(|step: &Step| matches!(step.op, Op::Addr { target, .. } if inner(target)))
+               {
+                  return None;
+               }
                steps.push(step);
                return Some(steps);
             },
@@ -1327,17 +1334,19 @@ pub(crate) mod test_image {
       }
    }
 
+   /// Synthetic Mach-O function boundaries, encoded as byte deltas from BASE - 1.
+   pub fn macho(mut code: Vec<u8>, starts: &[u8]) -> Image<'static> {
+      let end = BASE + code.len();
+      code.extend_from_slice(starts);
+      let mut image = image(Format::MachO, code);
+      image.function_starts = Some(FunctionStarts::new(end, starts.len(), BASE - 1));
+      image
+   }
+
    /// `read` over one arm64 function of `words` with the index it is in.
    pub fn arm64<T>(words: &[u32], read: impl Fn(&Index<'_>) -> T) -> T {
-      let mut code = words
-         .iter()
-         .flat_map(|word| word.to_le_bytes())
-         .collect::<Vec<_>>();
-      // The list of function starts: one, a byte past `BASE - 1`.
-      code.push(1);
-      let mut image = image(Format::MachO, code);
-      image.function_starts = Some(FunctionStarts::new(BASE + 4 * words.len(), 1, BASE - 1));
-      read(&Index::new(&image, Isa::Aarch64))
+      let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+      read(&Index::new(&macho(code, &[1]), Isa::Aarch64))
    }
 }
 

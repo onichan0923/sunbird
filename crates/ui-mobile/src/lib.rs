@@ -31,6 +31,7 @@ pub mod accent;
 pub mod inspect;
 pub mod mirror;
 pub mod motion;
+pub mod recolor;
 
 /// The prop and event name table (`lh/c2.a`, versionCode 356207). The index is
 /// the wire key.
@@ -270,6 +271,13 @@ pub enum Op {
       id:    i32,
       edits: Vec<ChildEdit>,
    },
+   /// Preserve the payload unchanged. Only the opcode belongs in the debug
+   /// shell.
+   Raw {
+      code:    u8,
+      #[serde(skip)]
+      payload: Vec<u8>,
+   },
 }
 
 /// One cursor step over the parent's cached child list: copy `keep`, skip
@@ -371,6 +379,26 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Op>, DecodeError> {
 
             Op::ChildEdits { id, edits }
          },
+         // All three start with an i32. Op 11 (359211) ends there.
+         code @ 11..=13 => {
+            reader.i32()?;
+            if code == 12 {
+               // A list of IDs, as in Children, since 360112.
+               let count = reader.count()?;
+               reader.take(count.saturating_mul(4))?;
+            } else if code == 13 {
+               // Back handlers since 361204, each with an ID, view, kind and name.
+               for _ in 0..reader.count()? {
+                  reader.take(9)?;
+                  let len = reader.u16()?;
+                  reader.take(usize::from(len))?;
+               }
+            }
+            Op::Raw {
+               code,
+               payload: bytes[at + 1..reader.pos()].to_vec(),
+            }
+         },
          op => return Err(DecodeError::UnknownOp { at, op }),
       };
       ops.push(op);
@@ -440,6 +468,10 @@ pub fn encode(ops: &[Op]) -> Vec<u8> {
                out.extend_from_slice(&edit.del.to_le_bytes());
                put_ints(&mut out, &edit.ins);
             }
+         },
+         Op::Raw { code, payload } => {
+            out.push(*code);
+            out.extend_from_slice(payload);
          },
       }
    }
@@ -634,6 +666,58 @@ const HAPTIC_PROPS: [Prop; 6] = [
    prop!("dropHaptic"),
 ];
 
+const RADII: [Prop; 11] = [
+   Prop::RADIUS,
+   Prop::RADIUS_TOP_LEFT,
+   Prop::RADIUS_TOP_RIGHT,
+   Prop::RADIUS_BOTTOM_LEFT,
+   Prop::RADIUS_BOTTOM_RIGHT,
+   prop!("activeRadius"),
+   prop!("activeRadiusTopLeft"),
+   prop!("activeRadiusTopRight"),
+   prop!("activeRadiusBottomLeft"),
+   prop!("activeRadiusBottomRight"),
+   prop!("bgRadius"),
+];
+
+#[must_use]
+pub fn is_radius(key: Prop) -> bool {
+   RADII.contains(&key)
+}
+
+/// Scales numeric radii without changing their wire type. Returns whether any
+/// changed.
+#[expect(
+   clippy::cast_possible_truncation,
+   reason = "rounded pixel values saturate at i32 bounds"
+)]
+pub fn scale_radii(ops: &mut [Op], percent: u16) -> bool {
+   if percent == 100 {
+      return false;
+   }
+   let scale = f64::from(percent) / 100.0;
+   let mut changed = false;
+   for op in ops {
+      let (Op::Create { props, .. } | Op::Update { props, .. }) = op else {
+         continue;
+      };
+      for (key, value) in props {
+         if !is_radius(*key) {
+            continue;
+         }
+         match value {
+            Value::F64(radius) if *radius != 0.0 => *radius *= scale,
+            Value::I32(radius) if *radius != 0 => {
+               *radius = (f64::from(*radius) * scale).round() as i32;
+            },
+            _ => continue,
+         }
+         changed = true;
+      }
+   }
+   changed
+}
+
 /// Suppresses haptic props in `ops`.
 ///
 /// Boolean `true` becomes `false` so native defaults stay off without changing
@@ -669,38 +753,46 @@ pub fn strip_haptic_props(ops: &mut [Op]) -> bool {
 /// Turns each [`Value::WPatch`] in `ops` into the [`Value::Words`] it stands
 /// for, so ops can be added, dropped or reordered without breaking them.
 ///
-/// A patch copies a list by its place in the batch's words table, every
-/// top-level prop list in op order, so a rewrite that adds or drops one points
-/// every later patch at another list and Discord rejects the batch ("word N
-/// past its list"). Stops at a patch that does not resolve, leaving it and the
-/// rest as they came, and returns whether all resolved.
+/// The host counts every list in wire order, including those inside gradients.
+/// Adding or dropping a list shifts later references and can make the host
+/// reject the whole batch. Stops at the first invalid patch and returns false.
 pub fn resolve_word_patches(ops: &mut [Op]) -> bool {
+   fn resolve(value: &mut Value, table: &mut Vec<Vec<i32>>) -> bool {
+      match value {
+         Value::Words(words) => table.push(words.clone()),
+         Value::WPatch { list, set } => {
+            let Some(mut words) = usize::try_from(*list)
+               .ok()
+               .and_then(|list| table.get(list))
+               .cloned()
+            else {
+               return false;
+            };
+            for &(index, word) in set.iter() {
+               let Some(slot) = words.get_mut(usize::from(index)) else {
+                  return false;
+               };
+               *slot = word;
+            }
+            table.push(words.clone());
+            *value = Value::Words(words);
+         },
+         Value::Arr(items) => return items.iter_mut().all(|v| resolve(v, table)),
+         Value::Obj(items) => return items.iter_mut().all(|(_, v)| resolve(v, table)),
+         Value::Map(items) => return items.iter_mut().all(|(_, v)| resolve(v, table)),
+         _ => {},
+      }
+      true
+   }
+
    let mut table: Vec<Vec<i32>> = Vec::new();
    for op in ops {
       let (Op::Create { props, .. } | Op::Update { props, .. }) = op else {
          continue;
       };
       for (_, value) in props {
-         match value {
-            Value::Words(words) => table.push(words.clone()),
-            Value::WPatch { list, set } => {
-               let Some(mut words) = usize::try_from(*list)
-                  .ok()
-                  .and_then(|list| table.get(list))
-                  .cloned()
-               else {
-                  return false;
-               };
-               for &(index, word) in set.iter() {
-                  let Some(slot) = words.get_mut(usize::from(index)) else {
-                     return false;
-                  };
-                  *slot = word;
-               }
-               table.push(words.clone());
-               *value = Value::Words(words);
-            },
-            _ => {},
+         if !resolve(value, &mut table) {
+            return false;
          }
       }
    }
@@ -713,27 +805,37 @@ pub fn resolve_word_patches(ops: &mut [Op]) -> bool {
 pub fn rejected(ops: &[Op]) -> Option<&'static str> {
    const PAST: &str = "a word patch points past its list";
    // Only list lengths matter: a patch's copy is as long as its source.
+   fn valid(value: &Value, lengths: &mut Vec<usize>) -> bool {
+      match value {
+         Value::Words(words) => lengths.push(words.len()),
+         Value::WPatch { list, set } => {
+            let Some(&len) = usize::try_from(*list)
+               .ok()
+               .and_then(|list| lengths.get(list))
+            else {
+               return false;
+            };
+            if set.iter().any(|&(index, _)| usize::from(index) >= len) {
+               return false;
+            }
+            lengths.push(len);
+         },
+         Value::Arr(items) => return items.iter().all(|v| valid(v, lengths)),
+         Value::Obj(items) => return items.iter().all(|(_, v)| valid(v, lengths)),
+         Value::Map(items) => return items.iter().all(|(_, v)| valid(v, lengths)),
+         _ => {},
+      }
+      true
+   }
+
    let mut lengths = Vec::new();
    for op in ops {
       let (Op::Create { props, .. } | Op::Update { props, .. }) = op else {
          continue;
       };
       for (_, value) in props {
-         match value {
-            Value::Words(words) => lengths.push(words.len()),
-            Value::WPatch { list, set } => {
-               let Some(&len) = usize::try_from(*list)
-                  .ok()
-                  .and_then(|list| lengths.get(list))
-               else {
-                  return Some(PAST);
-               };
-               if set.iter().any(|&(index, _)| usize::from(index) >= len) {
-                  return Some(PAST);
-               }
-               lengths.push(len);
-            },
-            _ => {},
+         if !valid(value, &mut lengths) {
+            return Some(PAST);
          }
       }
    }
@@ -776,6 +878,36 @@ mod word_patches {
          id,
          props: vec![(Prop::COLOR, value)],
       }
+   }
+
+   #[test]
+   fn nested_lists_take_their_place_in_the_batch() {
+      let nested = |value| Value::Obj(vec![(Prop::COLOR.key(), Value::Arr(vec![value]))]);
+      let patch = |list| {
+         Value::WPatch {
+            list,
+            set: vec![(1, 7)],
+         }
+      };
+      let mut ops = [
+         update(1, nested(Value::Words(vec![1, 2]))),
+         update(2, Value::Map(vec![("colors".into(), patch(0))])),
+         update(3, patch(1)),
+      ];
+      assert_eq!(rejected(&ops), None);
+      assert!(resolve_word_patches(&mut ops));
+      assert_eq!(
+         ops[1],
+         update(
+            2,
+            Value::Map(vec![("colors".into(), Value::Words(vec![1, 7]))])
+         )
+      );
+      assert_eq!(ops[2], update(3, Value::Words(vec![1, 7])));
+
+      let mut invalid = [update(1, nested(patch(0)))];
+      assert!(rejected(&invalid).is_some());
+      assert!(!resolve_word_patches(&mut invalid));
    }
 
    #[test]
@@ -826,6 +958,77 @@ mod word_patches {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn ops_that_only_pass_are_written_as_sent() {
+      // Discord 361204 closing a message's menu, which empties the list of
+      // what takes Back.
+      let closed = b"\x01\x04\x08\0\0\0\xc7\x01\0\0\xc8\x01\0\0\xc9\x01\0\0\xca\x01\0\0\
+         \xcb\x01\0\0\xcc\x01\0\0\xcd\x01\0\0\xce\x01\0\0\x03\x52\0\0\0\x02\0\0\0\x53\0\0\0\
+         \xf6\0\0\0\x09\x06\0\0\0\x09\0\0\0\xa8\0\0\0\x09\0\0\0\xa9\0\0\0\x09\0\0\0\
+         \xaa\0\0\0\x0d\x01\0\0\0\0\0\0\0";
+      let ops = decode(closed).expect("the whole batch reads");
+      assert!(matches!(&ops[..], [
+         Op::Delete { .. },
+         Op::Children { id: 82, .. },
+         Op::Motion { .. },
+         Op::Raw { .. },
+      ]));
+      assert_eq!(encode(&ops), closed);
+
+      // Its list with a sheet over the home page, then ops 11 and 12, each
+      // ahead of one that has to be found behind it.
+      let lists = b"\x01\x0d\x02\0\0\0\x03\0\0\0\x07\0\0\0\xb3\x02\0\0\x03\x05\0sheet\
+         \x05\0\0\0\0\0\0\0\x06\x0b\0home-escape\x06\0\0\0\0\0\0\0\x07\x04\0home\x08\
+         \x0b\x07\0\0\0\x08\x0c\x52\0\0\0\x01\0\0\0\x53\0\0\0\x08";
+      let ops = decode(lists).expect("the whole batch reads");
+      assert_eq!(ops.len(), 6);
+      assert!(
+         ops.iter()
+            .skip(1)
+            .step_by(2)
+            .all(|op| *op == Op::RequestFrame)
+      );
+      assert_eq!(encode(&ops), lists);
+      assert_eq!(
+         serde_json::to_value(&ops[0]).unwrap(),
+         serde_json::json!({"op":"raw","code":13})
+      );
+      assert!(decode(&lists[..40]).is_err());
+      assert!(decode(&lists[..lists.len() - 2]).is_err());
+      assert!(matches!(
+         decode(&[1, 14]),
+         Err(DecodeError::UnknownOp { op: 14, .. })
+      ));
+   }
+
+   #[test]
+   fn radius_scale_preserves_wire_types_and_other_props() {
+      let batch = |float, int| {
+         vec![
+            Op::Create {
+               id:    1,
+               kind:  ViewKind::View,
+               props: RADII.map(|key| (key, Value::F64(float))).into(),
+            },
+            Op::Update {
+               id:    1,
+               props: vec![
+                  (Prop::RADIUS, Value::I32(int)),
+                  (Prop::HEIGHT, Value::I32(6)),
+                  (Prop::RADIUS_TOP_LEFT, Value::Null),
+               ],
+            },
+         ]
+      };
+      let mut ops = decode(&encode(&batch(3.5, 5))).expect("batch");
+      assert!(!scale_radii(&mut ops, 100));
+      assert!(scale_radii(&mut ops, 150));
+      assert_eq!(encode(&ops), encode(&batch(5.25, 8)));
+      assert!(scale_radii(&mut ops, 0));
+      assert_eq!(encode(&ops), encode(&batch(0.0, 0)));
+      assert!(!scale_radii(&mut ops, 0));
+   }
 
    #[test]
    fn strip_haptic_props_disables_bool_and_drops_typed_values() {

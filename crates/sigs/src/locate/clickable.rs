@@ -19,6 +19,7 @@ use crate::{
       flow::{
          self,
          Val,
+         imm_of,
       },
    },
    locate::{
@@ -29,8 +30,6 @@ use crate::{
       channel,
       gpui,
       gpui_layout,
-      hosted::radio::IdLayout,
-      scale_fade,
    },
 };
 
@@ -68,9 +67,8 @@ pub struct Clickable {
 pub enum IdArg {
    /// `new(out, id: *const u8, id_len, label)`, naming the id itself.
    Str,
-   /// `new(out, id: &mut ElementId, label)`, moving in an id the caller built.
-   /// 101321 on arm64 takes it this way.
-   Element(IdLayout),
+   /// `new(out, &(&str, u64), label)` builds a named integer ID itself.
+   NamedInteger,
 }
 
 const TYPE_NAME: &[u8] = b"mana_gpui::components::clickable::Clickable";
@@ -98,11 +96,7 @@ pub fn clickable(ix: &Index<'_>) -> Found<Clickable> {
       .ok_or("Clickable is never named in code")?;
    let (new, size, tooltip) = toolbar_placement(ix).or_else(|err| {
       let into_any = ix.func(into_any)?;
-      element_placement(ix, &into_any, false)
-         .or_else(|plain| {
-            element_placement(ix, &into_any, true).map_err(|simd| format!("{plain}; {simd}"))
-         })
-         .map_err(|later| format!("{err}, and {later}"))
+      element_placement(ix, &into_any).map_err(|later| format!("{err}, and {later}"))
    })?;
    let new_func = ix.func(new)?;
    let (inner, inner_size) = inner_block(ix, &new_func)
@@ -110,7 +104,7 @@ pub fn clickable(ix: &Index<'_>) -> Found<Clickable> {
    let id = id_arg(ix, &new_func)?;
    let args: &[Arg] = match id {
       IdArg::Str => &[Arg::Ptr, Arg::Scalar, Arg::Ptr],
-      IdArg::Element(_) => &[Arg::Ptr, Arg::Ptr],
+      IdArg::NamedInteger => &[Arg::Ptr, Arg::Ptr],
    };
    Abi::sret(args).check(ix, "Clickable::new", new)?;
    INTO_ANY.check(ix, "Clickable::into_any", into_any)?;
@@ -127,8 +121,7 @@ pub fn clickable(ix: &Index<'_>) -> Found<Clickable> {
 
 /// Whether `new` still reads a label after an id's data and length, or reads
 /// its label right after an id it loads through, from what its opening does
-/// with each argument before writing it or calling out. The second takes the
-/// named `ElementId` `ScaleFade` decodes, a `u64` key beside its name.
+/// with each argument before writing it or calling out.
 fn id_arg(ix: &Index<'_>, new: &Func<'_>) -> Found<IdArg> {
    let first = usize::from(ix.isa.arg(0) == Some(ix.isa.sret()));
    let steps = new.flat_steps();
@@ -164,18 +157,29 @@ fn id_arg(ix: &Index<'_>, new: &Func<'_>) -> Found<IdArg> {
    match (read(first), read(first + 1), read(first + 2)) {
       (Some(false), Some(_), Some(_)) => Ok(IdArg::Str),
       (Some(true), Some(_), None) => {
-         let fade = scale_fade::scale_fade(ix)?.layout;
-         Ok(IdArg::Element(IdLayout {
-            tag_at: fade.element_id_tag_off,
-            tag:    fade.element_id_tag,
-            key:    fade.element_id_key,
-            name:   fade.element_id_str,
-         }))
+         // On arm64 the caller passes the string pair followed by the key.
+         // The constructor supplies the SharedString and ElementId tags.
+         let id = ix.isa.arg(first).ok_or("missing Clickable id argument")?;
+         let mut name = false;
+         for step in &steps {
+            match step.op {
+               Op::LoadPair { base, offset: 0, size: 8, .. } if base == id => name = true,
+               Op::Load { base, offset: 16, size: 8, .. } if base == id && name => {
+                  return Ok(IdArg::NamedInteger);
+               },
+               Op::Call(_) => break,
+               _ => {},
+            }
+            if step.writes & (1 << id) != 0 {
+               break;
+            }
+         }
+         Err("Clickable::new takes an unknown id layout".to_owned())
       },
       reads => {
          Err(format!(
-            "Clickable::new {:#x} reads its arguments as {reads:?}, neither an id string nor an \
-             ElementId",
+            "Clickable::new {:#x} reads its arguments as {reads:?}, neither an id string nor a \
+             named integer",
             new.start
          ))
       },
@@ -216,11 +220,8 @@ fn toolbar_placement(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
 /// `Clickable`s: `new` is the function building an inner `Div` that the most
 /// callers of `into_any` call, the placement is the byte `new` leaves `0xFF`
 /// that its callers set, and the size is what `into_any` moves the value in.
-fn element_placement(
-   ix: &Index<'_>,
-   into_any: &Func<'_>,
-   simd: bool,
-) -> Found<(usize, usize, usize)> {
+fn element_placement(ix: &Index<'_>, into_any: &Func<'_>) -> Found<(usize, usize, usize)> {
+   type Inner = fn(&Index<'_>, &Func<'_>) -> Option<(usize, usize)>;
    let div = gpui_layout::gpui_layouts(ix, &gpui::gpui(ix)?)?.div.size;
    let mut built = BTreeMap::<usize, usize>::new();
    for caller in into_any.callers() {
@@ -231,46 +232,110 @@ fn element_placement(
          *built.entry(callee).or_default() += 1;
       }
    }
-   // A plain `Div` builder copies one too, but sets no byte past it. With
-   // `simd`, 101321's arm64 copies made with SIMD stores count too. The
-   // busiest builder whose callers place the tooltip and whose id decodes
-   // wins, since 101557 adds one taking an `ElementId` x86-64 cannot decode.
-   let inner = |func: &Func<'_>| {
-      if simd {
-         inner_block(ix, func)
-      } else {
-         inner_copy(ix, func)
-      }
-   };
-   let mut candidates = built
+   let mut ranked = built
       .into_iter()
-      .filter_map(|(callee, count)| Some((ix.function(callee)?, count)))
-      .filter(|(func, _)| {
-         inner(func).is_some_and(|(inner, size)| {
-            size == div
-               && unset_bytes(ix, func, simd)
-                  .iter()
-                  .any(|&byte| byte >= inner + size)
-         })
-      })
+      .filter_map(|(at, count)| Some((ix.function(at)?, count)))
       .collect::<Vec<_>>();
-   candidates.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
-   let mut first = None;
-   let mut found = None;
-   for (new, _) in &candidates {
-      match tooltip_of(ix, new, simd).and_then(|tooltip| Ok((tooltip, id_arg(ix, new)?))) {
-         Ok((tooltip, _)) => {
-            found = Some((new.start, tooltip));
-            break;
-         },
-         Err(err) => {
-            first.get_or_insert(err);
-         },
+   ranked.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+   // Prefer the simpler copy forms when several overloads match on 101652.
+   let mut candidates = Vec::new();
+   for (inner, simd) in [
+      (inner_copy as Inner, false),
+      (stored_block, true),
+      (inner_block, true),
+   ] {
+      candidates.clear();
+      for &(new, _) in &ranked {
+         let Some((offset, size)) = inner(ix, &new) else {
+            continue;
+         };
+         if size != div
+            || !unset_bytes(ix, &new, simd)
+               .iter()
+               .any(|&field| field >= offset + size)
+         {
+            continue;
+         }
+         if let Ok(tooltip) = tooltip_of(ix, &new, simd)
+            && id_arg(ix, &new).is_ok()
+         {
+            return Ok((new.start, element_size(ix, into_any, tooltip)?, tooltip));
+         }
+         candidates.push(new);
       }
    }
-   let (new, tooltip) = found.ok_or_else(|| {
-      first.unwrap_or_else(|| "no caller of Clickable::into_any builds one".to_owned())
-   })?;
+   let (new, tooltip) = sibling_placement(ix, &candidates)?;
+   Ok((new, element_size(ix, into_any, tooltip)?, tooltip))
+}
+
+/// [`element_placement`] on Windows arm64 2.0.102170, where the builder whose
+/// callers place the tooltip takes an `ElementId`. The one naming the id itself
+/// has a single caller, which places none, but builds the same element: the
+/// inner `Div` sits at the same offset, and the same byte is left unset.
+fn sibling_placement(ix: &Index<'_>, builders: &[Func<'_>]) -> Found<(usize, usize)> {
+   let (placed, tooltip) = builders
+      .iter()
+      .find_map(|new| Some((new, placed_byte(ix, new)?)))
+      .ok_or("no Clickable builder's callers place the tooltip before moving the value")?;
+   let layout = inner_block(ix, placed);
+   let named = builders
+      .iter()
+      .filter(|new| {
+         inner_block(ix, new) == layout
+            && unset_bytes(ix, new, true).contains(&tooltip)
+            && id_arg(ix, new) == Ok(IdArg::Str)
+      })
+      .map(|new| new.start)
+      .collect::<Vec<_>>();
+   let new = crate::only(named, "Clickable builder naming its id")?;
+   Ok((new, tooltip))
+}
+
+/// The one byte past the inner `Div` that `new` leaves `0xFF` and its callers
+/// set to a constant in their frame, before they branch or call anything else.
+fn placed_byte(ix: &Index<'_>, new: &Func<'_>) -> Option<usize> {
+   let (inner, size) = inner_block(ix, new)?;
+   let mut unset = unset_bytes(ix, new, true);
+   unset.retain(|&byte| byte >= inner + size);
+   let mut placed = Vec::new();
+   for caller in new.callers().iter() {
+      let mut built = None;
+      flow::walk(ix.isa, &caller.steps(), |_, step, regs| {
+         if flow::calls(step) {
+            built = match (step.op, regs[usize::from(ix.isa.sret())]) {
+               (Op::Call(callee), Val::Stack(at)) if callee == new.start => Some(at),
+               _ => None,
+            };
+         } else if matches!(step.op, Op::Branch(_) | Op::Jump(_) | Op::Ret) {
+            built = None;
+         }
+         if let (
+            Some(built),
+            Op::Store {
+               value,
+               base,
+               offset,
+               size: 1,
+            },
+         ) = (built, step.op)
+            && let Val::Stack(at) = regs[usize::from(base)]
+            && (ix.isa.is_zero(value) || imm_of(value, regs).is_some())
+         {
+            placed.extend(
+               usize::try_from(at + offset - built)
+                  .ok()
+                  .filter(|field| unset.contains(field)),
+            );
+         }
+      });
+   }
+   placed.sort_unstable();
+   placed.dedup();
+   crate::only(placed, "tooltip placement").ok()
+}
+
+/// The bytes `into_any` moves the value in, which `tooltip` has to be one of.
+fn element_size(ix: &Index<'_>, into_any: &Func<'_>, tooltip: usize) -> Found<usize> {
    let length = ix.isa.arg(2).ok_or("no third argument register")?;
    let copied = |steps: &[Step]| {
       steps.iter().enumerate().find_map(|(at, step)| {
@@ -295,7 +360,7 @@ fn element_placement(
          "the tooltip placement +{tooltip:#x} sits past the {size:#x}-byte Clickable"
       ));
    }
-   Ok((new, size, tooltip))
+   Ok(size)
 }
 
 /// The byte `new` leaves `0xFF` that its callers set right after copying the
@@ -326,11 +391,21 @@ fn tooltip_of(ix: &Index<'_>, new: &Func<'_>, simd: bool) -> Found<usize> {
          *placements.entry(tooltip).or_default() |= matches!(value, Value::Imm(_));
       }
    }
+   // Windows 2.0.101321 callers store the placement into the value right
+   // after `new` returns, before copying all of it.
+   let targets = [&[new.start][..], &stubs].concat();
+   for caller in new.flat_callers().iter() {
+      for field in stored_after(ix.isa, caller, &targets, &unset) {
+         placements.insert(field, true);
+      }
+   }
    if placements.is_empty() {
       placements = setter_placements(ix, new, &unset);
    }
-   // arm64 callers also set the byte before the placement this way, from a
-   // flag they computed. Only the placement is ever set to a constant side.
+   // Callers also set the byte before the placement this way, from a flag
+   // they computed. Only the placement is ever set to a constant, and where
+   // no caller does that in a way seen here, it is the unset byte after the
+   // flag (101321 on Windows and arm64).
    let constant = placements
       .iter()
       .filter_map(|(&tooltip, &constant)| constant.then_some(tooltip))
@@ -339,8 +414,9 @@ fn tooltip_of(ix: &Index<'_>, new: &Func<'_>, simd: bool) -> Found<usize> {
       placements.keys().collect::<Vec<_>>().as_slice(),
       constant.as_slice(),
    ) {
-      ([tooltip], _) => Ok(**tooltip),
       (_, [tooltip]) => Ok(*tooltip),
+      ([flag], []) if unset.contains(&(**flag + 1)) => Ok(**flag + 1),
+      ([tooltip], _) => Ok(**tooltip),
       _ => {
          Err(format!(
             "Clickable::new {:#x} callers' tooltip placements: {placements:x?}",
@@ -348,6 +424,35 @@ fn tooltip_of(ix: &Index<'_>, new: &Func<'_>, simd: bool) -> Found<usize> {
          ))
       },
    }
+}
+
+/// The unset bytes `func` stores a constant to within a few steps after
+/// calling one of `targets`.
+fn stored_after(isa: Isa, func: &Func<'_>, targets: &[usize], unset: &[usize]) -> Vec<usize> {
+   const REACH: usize = 4;
+   let steps = func.steps();
+   let mut fields = Vec::new();
+   for (at, step) in steps.iter().enumerate() {
+      if !matches!(step.op, Op::Call(callee) if targets.contains(&callee)) {
+         continue;
+      }
+      fields.extend(steps[at + 1..].iter().take(REACH).filter_map(|step| {
+         match step.op {
+            Op::Store {
+               value,
+               offset,
+               size: 1,
+               ..
+            } if matches!(value, Value::Imm(_)) || isa.is_zero(value) => {
+               usize::try_from(offset)
+                  .ok()
+                  .filter(|field| unset.contains(field))
+            },
+            _ => None,
+         }
+      }));
+   }
+   fields
 }
 
 /// The placements `new`'s callers set through byte setters, which macOS x64
@@ -610,8 +715,38 @@ fn inner_copy(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
 }
 
 /// [`inner_copy`], or the block `new` moves with loads and stores.
-fn inner_block(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
+fn stored_block(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
    inner_copy(ix, new).or_else(|| moved_block(ix.isa, &new.flat_steps()))
+}
+
+/// [`stored_block`] with [`framed_loads`], which the busiest arm64 builder
+/// needs.
+fn inner_block(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
+   inner_copy(ix, new).or_else(|| moved_block(ix.isa, &framed_loads(ix.isa, new.flat_steps())))
+}
+
+/// `steps` with every load from the frame made from `sp`. arm64 reaches a slot
+/// `ldur` can't through a register, `add x8, sp, #9; ldur q1, [x8, #0xff]`.
+pub(super) fn framed_loads(isa: Isa, mut steps: Vec<Step>) -> Vec<Step> {
+   let mut frame = Vec::with_capacity(steps.len());
+   flow::walk(isa, &steps, |_, step, regs| {
+      let base = flow::base(step.op).map(|base| regs[usize::from(base)]);
+      frame.push(match base {
+         Some(Val::Stack(at)) => Some(at),
+         _ => None,
+      });
+   });
+   for (step, at) in steps.iter_mut().zip(frame) {
+      if let Some(at) = at
+         && let Op::Load { base, offset, .. }
+         | Op::VecLoad { base, offset, .. }
+         | Op::VecLoadPair { base, offset, .. } = &mut step.op
+      {
+         *base = isa.sp();
+         *offset += at;
+      }
+   }
+   steps
 }
 
 /// `(offset, bytes)` of the longest block moved by loads and stores at a
@@ -732,4 +867,27 @@ fn moved_pieces(isa: Isa, steps: &[Step]) -> Vec<(Reg, Reg, isize, isize, u8)> {
       }
    }
    pieces
+}
+
+#[test]
+fn a_div_loaded_through_a_register_into_the_frame_is_one_block() {
+   use crate::index::test_image::{BASE, arm64};
+
+   // Part of the copy in 2.0.102170's `new` on macOS.
+   let code = [
+      0xAA08_03F4, // mov x20, x8
+      0x3CCF_83E0, // ldur q0, [sp, #0xf8]
+      0x9100_27E8, // add x8, sp, #9
+      0x3CCF_F101, // ldur q1, [x8, #0xff]
+      0xAD10_8680, // stp q0, q1, [x20, #0x210]
+      0x3CCD_83E0, // ldur q0, [sp, #0xd8]
+      0x3CCE_83E1, // ldur q1, [sp, #0xe8]
+      0xAD0F_8680, // stp q0, q1, [x20, #0x1f0]
+      0xD65F_03C0, // ret
+   ];
+   arm64(&code, |ix| {
+      let new = ix.func(BASE).unwrap();
+      assert_eq!(stored_block(ix, &new), Some((0x1F0, 0x30)));
+      assert_eq!(inner_block(ix, &new), Some((0x1F0, 0x40)));
+   });
 }

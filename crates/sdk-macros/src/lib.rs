@@ -50,9 +50,15 @@ enum Grant {
    DiscordRead,
    DiscordWrite,
    Http,
+   Links,
+   Database,
+   Files,
+   FilePicker,
    Messages,
    Native,
    GatewaySend,
+   GlobalShortcuts,
+   Ipc,
 }
 
 impl Grant {
@@ -63,14 +69,21 @@ impl Grant {
          "discord_read" => Ok(Self::DiscordRead),
          "discord_write" => Ok(Self::DiscordWrite),
          "http" => Ok(Self::Http),
+         "links" => Ok(Self::Links),
+         "database" => Ok(Self::Database),
+         "files" => Ok(Self::Files),
+         "file_picker" => Ok(Self::FilePicker),
          "messages" => Ok(Self::Messages),
          "native" => Ok(Self::Native),
          "gateway_send" => Ok(Self::GatewaySend),
+         "global_shortcuts" => Ok(Self::GlobalShortcuts),
+         "ipc" => Ok(Self::Ipc),
          _ => {
             Err(syn::Error::new(
                ident.span(),
-               "not a grant: gateway, rewrite, discord_read, discord_write, http, messages, \
-                native, gateway_send",
+               "not a grant: gateway, rewrite, discord_read, discord_write, http, links, \
+                database, files, file_picker, messages, native, gateway_send, global_shortcuts, \
+                ipc",
             ))
          },
       }
@@ -83,9 +96,15 @@ impl Grant {
          Self::DiscordRead => "with-discord-read",
          Self::DiscordWrite => "with-discord-write",
          Self::Http => "with-http",
+         Self::Links => "with-links",
+         Self::Database => "with-database",
+         Self::Files => "with-files",
+         Self::FilePicker => "with-file-picker",
          Self::Messages => "with-messages",
          Self::Native => "with-native",
          Self::GatewaySend => "with-gateway-send",
+         Self::GlobalShortcuts => "with-global-shortcuts",
+         Self::Ipc => "with-ipc",
       }
    }
 }
@@ -94,6 +113,8 @@ impl Grant {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct Manifest {
+   #[serde(skip_serializing_if = "Option::is_none")]
+   id:          Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
    description: Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,6 +133,10 @@ struct Manifest {
    unlisted:    bool,
    #[serde(skip_serializing_if = "Option::is_none")]
    min_sunbird: Option<String>,
+   /// The oldest Discord build it runs on, by the UTC day its source was
+   /// committed.
+   #[serde(skip_serializing_if = "Option::is_none")]
+   min_discord: Option<String>,
    /// Offers a restart after its switch or settings change.
    #[serde(skip_serializing_if = "std::ops::Not::not")]
    restart:     bool,
@@ -143,6 +168,7 @@ impl Parse for Plugin {
                   grants.push(Grant::parse(&ident)?);
                }
             },
+            "id" => manifest.id = Some(input.parse::<LitStr>()?.value()),
             "description" => manifest.description = Some(input.parse::<LitStr>()?.value()),
             "version" => manifest.version = Some(input.parse::<LitStr>()?.value()),
             "author" => manifest.author = Some(input.parse::<LitStr>()?.value()),
@@ -159,6 +185,16 @@ impl Parse for Plugin {
                manifest.platform = Some(values.iter().map(LitStr::value).collect());
             },
             "min_sunbird" => manifest.min_sunbird = Some(input.parse::<LitStr>()?.value()),
+            "min_discord" => {
+               let date = input.parse::<LitStr>()?;
+               if !is_day(&date.value()) {
+                  return Err(syn::Error::new(
+                     date.span(),
+                     "min_discord is the UTC day Discord's source was committed, \"YYYY-MM-DD\"",
+                  ));
+               }
+               manifest.min_discord = Some(date.value());
+            },
             "warning" => manifest.warning = Some(input.parse::<LitStr>()?.value()),
             "enabled" => manifest.enabled = Some(input.parse::<LitBool>()?.value),
             "unlisted" => manifest.unlisted = input.parse::<LitBool>()?.value,
@@ -168,8 +204,8 @@ impl Parse for Plugin {
             _ => {
                return Err(syn::Error::new(
                   key.span(),
-                  "expected tags, settings, grants, description, version, author, enabled, \
-                   platform, warning, unlisted, restart or min_sunbird",
+                  "expected tags, settings, grants, id, description, version, author, enabled, \
+                   platform, warning, unlisted, restart, min_sunbird or min_discord",
                ));
             },
          }
@@ -184,6 +220,23 @@ impl Parse for Plugin {
          tags,
          settings,
       })
+   }
+}
+
+/// Whether `date` is a `YYYY-MM-DD` day, which the runtime compares as text.
+fn is_day(date: &str) -> bool {
+   let number = |part: &str, len: usize| {
+      (part.len() == len && part.bytes().all(|b| b.is_ascii_digit()))
+         .then(|| part.parse::<u16>().ok())
+         .flatten()
+   };
+   match date.split('-').collect::<Vec<_>>()[..] {
+      [year, month, day] => {
+         number(year, 4).is_some()
+            && number(month, 2).is_some_and(|month| (1..=12).contains(&month))
+            && number(day, 2).is_some_and(|day| (1..=31).contains(&day))
+      },
+      _ => false,
    }
 }
 
@@ -248,6 +301,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    let write = has(|grant| matches!(grant, Grant::DiscordWrite));
    let messages = has(|grant| matches!(grant, Grant::Messages));
    let gateway_send = has(|grant| matches!(grant, Grant::GatewaySend));
+   let ipc = has(|grant| matches!(grant, Grant::Ipc));
 
    let handlers = quote!(exports::sunbird::plugin);
    let imports = quote!(sunbird::plugin);
@@ -390,6 +444,65 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "click-handler",
+         grant:   None,
+         methods: &["message_clicked"],
+         items:   quote! {
+            /// Whether this plugin takes a click on `message` from Discord.
+            fn message_clicked(_tag: Tag, _message: &#imports::entities::Message) -> bool {
+               false
+            }
+         },
+         forward: quote! {
+            impl #handlers::click_handler::Guest for SunbirdExports {
+               fn message_clicked(tag: u32, message: &#imports::entities::Message) -> bool {
+                  Tag::try_from(tag)
+                     .is_ok_and(|tag| <#ty as Plugin>::message_clicked(tag, message))
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "lens-handler",
+         grant:   None,
+         methods: &["lens_changed"],
+         items:   quote! {
+            /// The zoom and size the wheel left the lens of
+            /// `add_image_lens` at, as the press on the picture ended.
+            async fn lens_changed(_tag: Tag, _zoom: f64, _size: f64) {}
+         },
+         forward: quote! {
+            impl #handlers::lens_handler::Guest for SunbirdExports {
+               async fn lens_changed(tag: u32, zoom: f64, size: f64) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::lens_changed(tag, zoom, size).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "edited-handler",
+         grant:   None,
+         methods: &["edited_clicked"],
+         items:   quote! {
+            /// A left click on the "(edited)" mark of message `message`,
+            /// after `add_edited_click`.
+            async fn edited_clicked(_tag: Tag, _message: u64) {}
+         },
+         forward: quote! {
+            impl #handlers::edited_handler::Guest for SunbirdExports {
+               async fn edited_clicked(tag: u32, message: u64) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::edited_clicked(tag, message).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "menu-handler",
          grant:   None,
          methods: &["menu_action_visible", "menu_children", "menu_action"],
@@ -523,6 +636,91 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             impl #handlers::account_handler::Guest for SunbirdExports {
                async fn switched(user: u64) {
                   <#ty as Plugin>::account_switched(user).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "stopping-handler",
+         grant:   None,
+         methods: &["stopping"],
+         items:   quote! {
+            /// The user turned the plugin off or removed it. What it
+            /// registered stays until it drops it or this returns, which it
+            /// has a minute for.
+            async fn stopping() {}
+         },
+         forward: quote! {
+            impl #handlers::stopping_handler::Guest for SunbirdExports {
+               async fn stopping() {
+                  <#ty as Plugin>::stopping().await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "dm-list-handler",
+         grant:   None,
+         methods: &["dm_section"],
+         items:   quote! {
+            /// A click or right click on a DM section header set with `ui::set_dm_list`, or a
+            /// section or DM dragged to a new place in the list.
+            async fn dm_section(_event: #imports::ui::DmSectionEvent) {}
+         },
+         forward: quote! {
+            impl #handlers::dm_list_handler::Guest for SunbirdExports {
+               async fn on_dm_section(event: #imports::ui::DmSectionEvent) {
+                  <#ty as Plugin>::dm_section(event).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "ipc-handler",
+         grant:   Some(("ipc", ipc)),
+         methods: &["ipc_request", "ipc_event", "ipc_services_changed"],
+         items:   quote! {
+            /// Another plugin called `method` of the service registered under
+            /// `tag`. `caller` is the id it declares, and the payload and the
+            /// answer are JSON.
+            async fn ipc_request(
+               _tag: Tag,
+               _caller: String,
+               _method: String,
+               _payload: String,
+            ) -> Result<String, String> {
+               Err("not implemented".to_owned())
+            }
+
+            /// An event subscribed to under `tag`, with its JSON payload.
+            async fn ipc_event(_tag: Tag, _event: String, _payload: String) {}
+
+            /// After `ipc::watch_services`, a service came or went.
+            async fn ipc_services_changed() {}
+         },
+         forward: quote! {
+            impl #handlers::ipc_handler::Guest for SunbirdExports {
+               async fn on_request(
+                  tag: u32,
+                  caller: String,
+                  method: String,
+                  payload: String,
+               ) -> Result<String, String> {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return Err(format!("no tag {tag}"));
+                  };
+                  <#ty as Plugin>::ipc_request(tag, caller, method, payload).await
+               }
+
+               async fn on_event(tag: u32, event: String, payload: String) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::ipc_event(tag, event, payload).await;
+               }
+
+               async fn on_services_changed() {
+                  <#ty as Plugin>::ipc_services_changed().await;
                }
             }
          },
@@ -963,6 +1161,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    let mut errors = vec![
       quote!(#imports::ui::UiError),
       quote!(#imports::storage::StorageError),
+      quote!(#imports::secrets::SecretError),
       quote!(#imports::commands::CommandError),
    ];
    if gateway {
@@ -977,6 +1176,12 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    if gateway_send {
       errors.push(quote!(#imports::gateway_send::SendError));
    }
+   if has(|grant| matches!(grant, Grant::FilePicker)) {
+      errors.push(quote!(#imports::file_picker::PickError));
+   }
+   if has(|grant| matches!(grant, Grant::Files)) {
+      errors.push(quote!(#imports::files::FileError));
+   }
    let require_http = has(|grant| matches!(grant, Grant::Http)).then(|| {
       quote!(#imports::http::require_grant();)
    });
@@ -990,6 +1195,26 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                   FetchError::Timeout => "timeout".to_owned(),
                   FetchError::TooLarge => "too-large".to_owned(),
                   FetchError::Network(reason) => reason,
+               }
+            }
+         }
+      }
+   });
+
+   let ipc_error = ipc.then(|| {
+      quote! {
+         impl From<#imports::ipc::IpcError> for String {
+            fn from(err: #imports::ipc::IpcError) -> Self {
+               use #imports::ipc::IpcError;
+               match err {
+                  IpcError::Invalid(reason) | IpcError::Rejected(reason) => reason,
+                  IpcError::NotFound => "not-found".to_owned(),
+                  IpcError::VersionMismatch => "version-mismatch".to_owned(),
+                  IpcError::AlreadyExists => "already-exists".to_owned(),
+                  IpcError::LimitReached => "limit-reached".to_owned(),
+                  IpcError::Unavailable => "unavailable".to_owned(),
+                  IpcError::Cancelled => "cancelled".to_owned(),
+                  IpcError::Timeout => "timeout".to_owned(),
                }
             }
          }
@@ -1032,6 +1257,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          }
       )*
       #fetch_error
+      #ipc_error
 
       #json_traits
       #named_endpoints
@@ -1160,7 +1386,11 @@ pub fn tag(input: TokenStream) -> TokenStream {
 /// A plugin's settings page as a struct.
 ///
 /// `bool` fields are switches, `String` fields text (`multiline` or
-/// `secret`), `f64` numbers, and `#[derive(Choice)]` enums selects. Each field
+/// `secret` or `color` for "#rrggbb"), `f64` numbers (add `min`, `max` and
+/// optionally `step` for a slider), and `#[derive(Choice)]` enums selects.
+/// A Vec of choices is a multiselect. A () field is a notice (optionally
+/// `danger`) and needs no default. Sliders, colors, multiselects and notices
+/// require `min_sunbird: "2026.12.19.2012"` or newer. Each field
 /// takes `#[setting(key = "..", title = "..", description = "..", default =
 /// ..)]`, and the key is where the value is saved.
 #[proc_macro_derive(Settings, attributes(setting))]

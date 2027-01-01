@@ -33,6 +33,17 @@ use sunbird::plugin::{
       Payload,
       Subscription,
    },
+   ipc::{
+      self,
+      Access,
+      Registration,
+      Service,
+      Target,
+   },
+   log::{
+      Level,
+      write,
+   },
    messages::{
       SendHook,
       hook_send,
@@ -42,6 +53,10 @@ use sunbird::plugin::{
       PatternFlags,
    },
    rewrite::intercept,
+   secrets::{
+      self,
+      SecretError,
+   },
    storage,
    types::{
       Icon,
@@ -55,6 +70,7 @@ use sunbird::plugin::{
       ButtonStyle,
       Checkbox,
       Choice,
+      ColorSwatches,
       Component,
       Decorator,
       Dialog,
@@ -78,6 +94,7 @@ use sunbird::plugin::{
       add_profile_section,
       decorate,
       insert_composer,
+      insert_composer_in,
       mount,
       open_dialog,
       toast,
@@ -124,6 +141,10 @@ enum Hook {
    Profile,
    Echo,
    Notes,
+   Secret,
+   Greet,
+   Greeter,
+   Peer,
    Send,
    Dialog,
    Color,
@@ -131,6 +152,7 @@ enum Hook {
    Alerts,
    Tagged,
    Size,
+   BadgeColor,
    Cancel,
    Done,
 }
@@ -145,6 +167,10 @@ struct Held {
    _profile:  Option<Decorator>,
    _echo:     Option<Command>,
    _notes:    Option<Command>,
+   _secret:   Option<Command>,
+   _greet:    Option<Command>,
+   greeter:   Registration,
+   _peer:     ipc::Subscription,
    _send:     SendHook,
    typo:      Pattern,
 }
@@ -185,6 +211,15 @@ fn filled(range: &str) -> Progress {
       label: "Range covered".to_owned(),
    }
 }
+
+/// Where the badge color picker starts.
+const BLURPLE: u32 = 0x58_65F2;
+
+/// The badge color swatches' presets: green, blue, purple, pink, yellow,
+/// orange and red.
+const PRESETS: [u32; 7] = [
+   0x2E_CC71, 0x34_98DB, 0x9B_59B6, 0xE9_1E63, 0xF1_C40F, 0xE6_7E22, 0xE7_4C3C,
+];
 
 /// Discord's chat text sizes, which its own slider marks.
 const SIZES: [f32; 7] = [12.0, 14.0, 15.0, 16.0, 18.0, 20.0, 24.0];
@@ -301,13 +336,25 @@ fn open_demo() -> Result<Demo, UiError> {
    }
    let badge = Node::create_badge(Hook::Dialog.into(), &Badge {
       text:  "NEW".to_owned(),
-      color: None,
+      color: Some(BLURPLE),
    })
    .ok();
    if let Some(badge) = &badge {
       row.insert(badge, None);
    }
    root.insert(&row, None);
+   let swatches = ColorSwatches {
+      color:   BLURPLE,
+      default: BLURPLE,
+      presets: PRESETS.to_vec(),
+   };
+   if badge.is_some()
+      && let Ok(color) = Node::create_color_swatches(Hook::BadgeColor.into(), &swatches)
+         .or_else(|_| Node::create_color_picker(Hook::BadgeColor.into(), BLURPLE))
+   {
+      root.insert(&label("Badge color")?, None);
+      root.insert(&color, None);
+   }
 
    let footer = Node::create(Hook::Dialog.into(), &Component::Row(stack(Space::Sm)))?;
    for (tag, label, style) in [
@@ -341,25 +388,27 @@ fn open_demo() -> Result<Demo, UiError> {
    })
 }
 
+fn leaf(name: &str, description: &str, options: Vec<CommandOption>) -> Subcommand {
+   Subcommand {
+      name: name.to_owned(),
+      description: description.to_owned(),
+      options,
+   }
+}
+
+fn option(name: &str, kind: OptionKind) -> CommandOption {
+   CommandOption {
+      name: name.to_owned(),
+      description: format!("The {name}"),
+      kind,
+      required: true,
+      ..Default::default()
+   }
+}
+
 /// `/example-notes`, with every kind of option across its subcommands:
 /// `add`, `roll`, and the `about` group's `who` and `file`.
 fn notes() -> CommandShape {
-   let leaf = |name: &str, description: &str, options| {
-      Subcommand {
-         name: name.to_owned(),
-         description: description.to_owned(),
-         options,
-      }
-   };
-   let option = |name: &str, kind| {
-      CommandOption {
-         name: name.to_owned(),
-         description: format!("The {name}"),
-         kind,
-         required: true,
-         ..Default::default()
-      }
-   };
    let sides = [4, 6, 20].map(|sides| {
       OptionChoice {
          name:  format!("d{sides}"),
@@ -411,6 +460,36 @@ fn notes() -> CommandShape {
    ])
 }
 
+/// `/example-secret` demonstrates the secret store with disposable values.
+fn secret() -> CommandShape {
+   let name = || option("name", OptionKind::Text);
+   CommandShape::Subcommands(vec![
+      Branch::Subcommand(leaf("get", "Checks whether the secret is stored", vec![name()])),
+      Branch::Subcommand(leaf("set", "Store a disposable test value only", vec![
+         name(),
+         option("value", OptionKind::Text),
+      ])),
+      Branch::Subcommand(leaf("delete", "Forgets a secret", vec![name()])),
+   ])
+}
+
+// Desktop logs command replies. Report only whether a value exists.
+async fn change_secret(invocation: Invocation) -> Result<&'static str, SecretError> {
+   let mut args = invocation.arguments.into_iter().filter_map(|arg| match arg.value {
+      OptionValue::Text(text) => Some(text),
+      _ => None,
+   });
+   let name = args.next().ok_or(SecretError::BadName)?;
+   match invocation.path.first().map(String::as_str) {
+      Some("set") => {
+         let value = args.next().ok_or(SecretError::BadValue)?;
+         secrets::set(name, value).await.map(|()| "kept")
+      },
+      Some("delete") => secrets::delete(name).await.map(|()| "forgotten"),
+      _ => Ok(if secrets::get(name).await?.is_some() { "present" } else { "(nothing)" }),
+   }
+}
+
 fn button(tag: Hook, label: &str, icon: &str) -> Result<(Node, Mounted), String> {
    let node = Node::create(tag.into(), &Component::Button(Button {
       label:    label.to_owned(),
@@ -441,12 +520,23 @@ fn text(text: String) -> Rendered {
 
 struct Example;
 
+/// The service `/example-greet` calls, which any plugin with that id can offer.
+fn peer() -> Target {
+   Target {
+      plugin:  "example.peer".to_owned(),
+      service: "greeter".to_owned(),
+      version: "^1".to_owned(),
+   }
+}
+
 #[sunbird_sdk::plugin(
    tags: Hook,
    settings: Options,
-   grants: [rewrite, messages],
+   grants: [rewrite, messages, ipc],
+   id: "sunbird.example",
    description: "Demo plugin covering settings, UI, gateway rewrites and slash commands",
-   version: "0.3.0",
+   version: "0.3.3",
+   min_sunbird: "2026.12.30.2309",
    author: "amaanq",
    enabled: false,
    unlisted: true,
@@ -499,10 +589,37 @@ impl Plugin for Example {
             &notes(),
          )
          .ok(),
+         _secret:   declare_command(
+            Hook::Secret.into(),
+            "example-secret",
+            "Keeps a value in the system's secret store",
+            None,
+            &secret(),
+         )
+         .inspect_err(|err| write(Level::Warn, &format!("/example-secret: {err:?}")))
+         .ok(),
+         _greet:    declare(
+            Hook::Greet.into(),
+            "example-greet",
+            "Greets the plugin example.peer over ipc",
+            None,
+            &[],
+         )
+         .inspect_err(|err| write(Level::Warn, &format!("/example-greet: {err:?}")))
+         .ok(),
+         greeter:   ipc::register(Hook::Greeter.into(), &Service {
+            name:    "greeter".to_owned(),
+            version: "1.0.0".to_owned(),
+            access:  Access::Public,
+            methods: vec!["greet".to_owned()],
+            events:  vec!["greeted".to_owned()],
+         })?,
+         _peer:     ipc::subscribe(Hook::Peer.into(), &peer(), "greeted")?,
          _send:     hook_send(Hook::Send.into()),
          typo:      Pattern::parse(r"\bteh\b", PatternFlags::GLOBAL)?,
       };
       HELD.set(Some(held));
+      ipc::watch_services();
       Ok(())
    }
 
@@ -563,6 +680,17 @@ impl Plugin for Example {
                }
             });
          },
+         (Hook::BadgeColor, Event::Input(hex)) => {
+            let color = u32::from_str_radix(hex.trim_start_matches('#'), 16).ok();
+            DEMO.with_borrow(|demo| {
+               if let Some(badge) = demo.as_ref().and_then(|demo| demo.tagged.1.as_ref()) {
+                  let _ = badge.update_badge(&Badge {
+                     text: "NEW".to_owned(),
+                     color,
+                  });
+               }
+            });
+         },
          (Hook::Cancel | Hook::Done, Event::Press) | (Hook::Dialog, Event::Dismissed) => {
             DEMO.take();
          },
@@ -582,7 +710,11 @@ impl Plugin for Example {
             }
          },
          Hook::Shrug => {
-            let _ = insert_composer(r"¯\_(ツ)_/¯");
+            if let Some(channel) = place.channel {
+               let _ = insert_composer_in(channel, r"¯\_(ツ)_/¯");
+            } else {
+               let _ = insert_composer(r"¯\_(ツ)_/¯");
+            }
          },
          _ => {},
       }
@@ -605,7 +737,40 @@ impl Plugin for Example {
       let _ = insert_composer(&format!("message {id} by {author}"));
    }
 
-   async fn command_with(_tag: Hook, arguments: Vec<Argument>, _place: Place) -> Outcome {
+   async fn ipc_request(
+      _tag: Hook,
+      caller: String,
+      _method: String,
+      payload: String,
+   ) -> Result<String, String> {
+      if payload == "null" {
+         return Err("nothing to say".to_owned());
+      }
+      HELD.with_borrow(|held| {
+         let held = held.as_ref().ok_or("greeter stopped")?;
+         held.greeter.publish("greeted", &payload).map_err(String::from)
+      })?;
+      Ok(format!("\"hello {caller}\""))
+   }
+
+   async fn ipc_event(_tag: Hook, event: String, payload: String) {
+      toast(&format!("{event} {payload}"));
+   }
+
+   async fn ipc_services_changed() {
+      let plugins = ipc::services()
+         .into_iter()
+         .map(|service| service.plugin)
+         .collect::<Vec<_>>();
+      toast(&format!("services of {}", plugins.join(", ")));
+   }
+
+   async fn command_with(tag: Hook, arguments: Vec<Argument>, _place: Place) -> Outcome {
+      if let Hook::Greet = tag {
+         let answer = ipc::call(peer(), "greet".to_owned(), "\"hi\"".to_owned(), Some(1000)).await;
+         toast(&answer.unwrap_or_else(|err| format!("failed: {}", String::from(err))));
+         return Outcome::None;
+      }
       let text = arguments.into_iter().find_map(|argument| {
          match argument.value {
             CommandValue::Text(text) => Some(text),
@@ -615,7 +780,12 @@ impl Plugin for Example {
       Outcome::Reply(text.unwrap_or_else(|| "(nothing)".to_owned()))
    }
 
-   async fn invoked(_tag: Hook, invocation: Invocation, _place: Place) -> Outcome {
+   async fn invoked(tag: Hook, invocation: Invocation, _place: Place) -> Outcome {
+      if let Hook::Secret = tag {
+         // Unlocking the keyring can outlast the command's reply timeout.
+         toast(change_secret(invocation).await.unwrap_or_else(|err| err.name()));
+         return Outcome::None;
+      }
       let values = invocation
          .arguments
          .into_iter()
