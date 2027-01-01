@@ -1,0 +1,375 @@
+# Material Symbols Rounded   Phoenix names. * = filled, + = corner badge, / = slash.
+accessibility_new accessibility
+trophy* achievements trophy
+sports_esports activities game_controller
+query_stats analytics
+campaign* announcements
+campaign*+lock announcements_lock
+campaign*+visibility_off announcements_spoiler
+campaign*+warning announcements_warning
+apps apps
+apps+lock apps_lock
+apps+visibility_off apps_spoiler
+apps+warning apps_warning
+turn_left arrow_angle_left_up
+turn_right arrow_angle_right_up
+arrow_downward arrow_large_down arrow_small_down rn_ic_arrow_down
+arrow_back arrow_large_left arrow_small_left rn_ic_arrow_back_24px
+arrow_forward arrow_large_right arrow_small_right rn_ic_arrow_right
+arrow_upward arrow_large_up arrow_small_up
+swap_horiz arrows_left_right
+swap_vert arrows_up_down
+alternate_email at rn_ic_mention_24px
+attach_file attachment
+backspace backspace
+workspace_premium* badge
+science beaker
+notifications* bell rn_ic_notif
+notifications_off* bell_slash
+notifications_paused* bell_z
+pedal_bike bicycle
+receipt_long bill
+blur_on blur_background
+book_2+check book_check rn_ic_rulebook
+bookmark* bookmark
+bookmark bookmark_outline
+diamond* boost_gem
+diamond boost_gem_outline
+diamond*/ boost_gem_slash
+bug_report* bug
+lunch_dining burger
+calendar_month calendar rn_ic_event_calendar
+event_busy calendar_minus
+calendar_add_on calendar_plus
+photo_camera* camera
+format_list_bulleted channel_list list_bullets
+manage_search channel_list_magnifying_glass
+playlist_add channel_list_plus
+tag+notifications channel_notification
+tag+check channels_followed
+chat_bubble* chat
+chat_bubble*+arrow_forward chat_arrow_right
+chat_bubble*+check chat_check
+sms* chat_dots
+mark_chat_unread* chat_mark_unread
+add_comment chat_plus
+chat_bubble*+sentiment_satisfied chat_smile
+chat_error chat_warning
+chat_bubble*+close chat_x
+check checkmark_large checkmark_small rn_ic_check_18px
+check! checkmark_large_bold checkmark_small_bold
+keyboard_arrow_down chevron_large_down chevron_small_down rn_ic_expand_more_24px
+chevron_left chevron_large_left chevron_small_left
+chevron_right chevron_large_right chevron_small_right rn_ic_channel_arrow_collapsed_24px
+keyboard_arrow_up chevron_large_up chevron_small_up
+check_circle* circle_check
+error* circle_error
+info* circle_information
+do_not_disturb_on* circle_minus
+play_circle* circle_play
+add_circle* circle_plus
+help* circle_question
+cancel* circle_x
+assignment_turned_in clipboard_check
+assignment clipboard_list
+movie* clips
+schedule clock rn_ic_clock
+schedule+warning clock_warning
+schedule+close clock_x
+closed_caption* closed_captions
+closed_caption closed_captions_outline
+cloud cloud
+cloud_download cloud_download
+cloud_upload cloud_upload rn_ic_icon_upload
+explore compass
+signal_cellular_alt_2_bar connection_average
+signal_cellular_alt_1_bar connection_bad
+signal_cellular_alt connection_fine
+signal_cellular_nodata connection_unknown
+content_copy copy
+credit_card credit_card
+crown* crown rn_ic_crown_16px
+block deny rn_ic_block
+casino dice
+logout door_exit
+done_all double_checkmark
+keyboard_double_arrow_right double_chevron_small_right
+download download
+drag_indicator drag
+school* education
+code embed angle_brackets
+sentiment_satisfied* emoji_slightly_smiling_face
+sentiment_very_satisfied* emoji_smiling_face_with_smiling_eyes
+mail* envelope
+add_photo_alternate experimental_banner_plus
+cast experimental_browser_transfer experimental_screen_transfer
+flag_circle experimental_checkpoint
+ads_click experimental_direct_select
+sports_esports+link experimental_game_controller_link
+send_to_mobile experimental_mobile_phone_transfer
+laptop_chromebook+arrow_forward experimental_laptop_transfer
+group_search experimental_lfg
+groups+lock experimental_lfg_lock
+language experimental_web
+visibility eye rn_ic_eye
+colorize eye_dropper
+visibility_off eye_slash rn_ic_eye_hidden
+draft file
+upload_file file_up
+draft+warning file_warning
+tune filters_horizontal
+local_fire_department* fire
+flag* flag
+bolt* flash
+folder* folder
+create_new_folder* folder_plus
+restaurant food
+forum* forum
+forum*+lock forum_lock
+forum*+visibility_off forum_spoiler
+forum*+warning forum_warning
+group* friends rn_ic_members_24px
+fullscreen fullscreen_enter
+gif_box gif
+redeem gift
+public globe_earth
+grid_view grid_square
+view_column grid_vertical
+groups* group rn_ic_group_dm
+groups*+arrow_downward group_arrow_down
+group_add group_plus
+gavel hammer
+back_hand/ hand_request_deny
+back_hand hand_request_speak rn_ic_raised_hand
+back_hand+list hand_request_speak_list
+tag hashmark text rn_ic_text_channel_16px rn_settings_ic_text_channel_24px
+headphones/ headphones_deny headphones_slash rn_ic_headset_deafened_24px
+favorite* heart
+favorite heart_outline
+home* home rn_ic_home
+hourglass hourglass
+hub hub
+fingerprint id
+badge id_card
+image image
+broken_image image_broken broken_image
+image+draft image_file
+image+upload image_file_up
+image+lock image_lock
+add_photo_alternate image_plus rn_ic_upload_image_40px
+image+auto_awesome image_sparkle
+image+text_fields image_text
+image+warning image_warning
+image+visibility_off image_spoiler
+imagesmode images
+inbox inbox
+inventory_2 inventory
+key key
+keyboard keyboard
+translate language
+devices laptop_phone
+text_fields letters
+lightbulb lightbulb
+link link
+open_in_new link_external_medium link_external_small window_launch
+add_link link_plus
+format_list_numbered list_numbered
+view_list list_view
+location_on* location
+lock* lock rn_ic_closed_lock
+lock_open lock_unlocked
+door_open magic_door
+auto_fix_high magic_wand
+search magnifying_glass
+open_in_full maximize
+military_tech medal
+menu menu
+mic* microphone
+mic*+arrow_forward microphone_arrow_right
+mic_off* microphone_deny microphone_slash rn_ic_mic_muted_24px
+mic*+warning microphone_warning
+smartphone mobile_phone
+mobile_off mobile_phone_deny
+phonelink_setup mobile_phone_settings
+mobile_share mobile_phone_share
+smartphone+close mobile_phone_x
+smartphone+add mobile_phone_plus
+shield_person moderation rn_ic_moderator rn_ic_person_shield
+more_horiz more_horizontal
+more_vert more_vertical
+music_note* music
+music_off* music_slash
+potted_plant nature
+person_add new_user user_plus
+category object
+palette paint_palette
+brush* paintbrush_thick
+brush paintbrush_thin
+brush+remove paintbrush_thin_minus
+description paper
+note_add paper_plus
+description+lock paper_lock
+pause* pause
+pets* paw_print
+edit* pencil
+edit*+auto_awesome pencil_sparkle
+call* phone
+phone_in_talk* phone_call
+call_end* phone_hang_up
+savings piggy_bank
+push_pin* pin rn_ic_pins
+push_pin*/ pin_upright_slash
+play_arrow* play
+add plus_large plus_medium plus_small
+poll* polls
+extension* puzzle_piece
+extension*+add puzzle_piece_plus
+extension*+remove puzzle_piece_minus
+extension*+refresh puzzle_piece_retry
+qr_code_2 qr_code
+swords quests
+format_quote* quote
+add_reaction reaction
+album record_player
+redo redo
+refresh refresh retry synchronize rn_ic_sync_24px
+military_tech* ribbon
+smart_toy robot
+save save
+biotech science
+desktop_windows screen
+screen_share screen_arrow
+cast_connected screen_stream
+stop_screen_share screen_x
+send* send_message
+dns server
+view_module server_grid
+settings* settings
+settings*+info settings_info
+share share rn_ic_share_android
+shield shield rn_ic_shield_24px
+shield_lock shield_lock
+shield_person shield_user
+storefront shop
+signpost sign_post
+diagonal slash
+boxed_diagonal slash_box
+graphic_eq soundboard waveform
+graphic_eq/ soundboard_slash waveform_slash
+auto_awesome* sparkles
+speed speedometer
+visibility_off spoiler markup_spoiler
+podcasts stage rn_ic_stage_channel_24px
+podcasts+lock stage_lock
+podcasts+shield stage_moderator
+approval stamp
+approval+close stamp_x
+star* star
+star star_outline
+sticker sticker
+sticker_add sticker_plus
+stop* stop
+subscriptions subscription
+add_reaction* super_reaction
+sell tag
+loyalty tags
+local_cafe teacup
+tag+sports_esports text_controller
+tag+lock text_lock
+tag+visibility_off text_spoiler
+tag+warning text_warning
+dark_mode theme_dark
+light_mode theme_light
+dark_mode* theme_midnight
+forum thread rn_ic_thread_normal_24px
+forum+lock thread_lock
+forum+remove thread_minus
+forum+add thread_plus
+forum+warning thread_warning
+thumb_down thumbs_down rn_ic_thumbsdown
+thumb_up thumbs_up rn_ic_thumbsup
+confirmation_number ticket
+timer timer
+topic topics
+train train
+subtitles transcript_outline
+subtitles* transcript
+delete* trash
+cottage treehouse
+tv tv
+undo undo
+videogame_asset+question_mark unknown_game
+cancel_schedule_send unsend
+upload upload
+person* user
+person_check user_check
+account_circle* user_circle
+person*+schedule user_clock
+person_remove user_minus
+person*+computer user_platform
+account_box* user_square
+videocam* video
+videocam_off* video_deny video_slash
+videocam*+lock video_lock
+video_camera_front video_selfie
+volume_up*+lock voice_lock
+volume_down* voice_low
+volume_up* voice_normal rn_ic_volume rn_settings_ic_voice_channel_24px
+volume_up*+visibility_off voice_normal_spoiler
+volume_up*+warning voice_warning
+volume_off* voice_x rn_ic_volume_mute
+view_in_ar vr_headset
+wallet wallet
+warning* warning
+webhook webhook
+webhook+add webhook_plus
+widgets widgets
+web window_top
+build wrench
+close x_large x_small rn_ic_close_16px rn_ic_close_18px rn_ic_close_24px
+close! x_large_bold x_small_bold
+headphones headphones rn_ic_headset_neutral
+airplay airplay
+emergency asterisk
+account_balance bank
+bluetooth bluetooth voice_bluetooth
+format_bold bold
+menu_book book
+web browser
+video_library clips_gallery
+collections_bookmark collection
+contacts contacts
+crop crop
+login door_enter
+filter_alt filter
+sports_score goal
+hd hd
+format_italic italic
+joystick joystick
+laptop laptop
+remove minus
+receipt receipt
+sentiment_satisfied+remove remove_reaction
+rotate_right rotate
+skull skull
+strikethrough_s strikethrough
+format_underlined underline
+person_pin user_status
+left_panel_open panel_open
+left_panel_close panel_closed
+terminal rn_ic_application_command_24px
+shield* rn_ic_auto_moderation_shield
+cancel* rn_ic_close_circle_24px rn_ic_input_clear_24px
+info rn_ic_information_24px
+info* rn_ic_information_filled_24px
+do_not_disturb_on* rn_ic_minus_circle_24px
+hearing rn_ic_move_to_audience
+record_voice_over rn_ic_move_to_speaker
+radio_button_unchecked rn_ic_radio_circle rn_ic_selection_none_24px
+radio_button_checked rn_ic_radio_circle_checked_green rn_ic_selection_checked_24px
+check_box_outline_blank rn_ic_radio_square_24px
+check_box rn_ic_radio_square_checked_24px
+report rn_ic_report_message
+table_view+arrow_forward rn_ic_table_arrow_right
+directions_car car
+verified* flower_star rn_ic_flower_star_18px rn_ic_verified_check_18px
