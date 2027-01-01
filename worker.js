@@ -1,4 +1,4 @@
-import init,{Build} from './vendor/patcher_web.js?v=0.9.0-r1';
+import init,{Build} from './vendor/patcher_web.js?v=0.9.0-r5';
 import {addNameFonts} from './name-fonts.js?v=0.4.1';
 
 const tracker='https://tracker.vendetta.rocks/tracker/download/';
@@ -61,7 +61,7 @@ async function input(build,r){
 onmessage=async({data:r})=>{
   let build;
   try{
-    const specs=await (await get('./loaders.json?v=0.9.0-r1')).json();
+    const specs=await (await get('./loaders.json?v=0.9.0-r5')).json();
     await init({module_or_path:await unpack(specs.wasm)});
     build=new Build();
     await input(build,r);
@@ -77,6 +77,12 @@ onmessage=async({data:r})=>{
       build.addPlugin('m3e-theme',pause+source.replace(/^\/\/ @enabled false\r?\n/m,''));
     }
     const used=new Set(r.theme||r.recover?['m3e-theme']:[]);
+    if(r.manualUpdates){
+      const source=await (await get('./manual-updates.js?v=1.0.0')).text();
+      if(!source.includes('phoenix.manualUpdates();'))throw new Error('更新提示插件載入失敗，請重新整理後再試。');
+      build.addPlugin('manual-updates',source);
+      used.add('manual-updates');
+    }
     if(r.official.includes('font-changer')){
       report('讀取 Discord 原版的 12 款名稱字體…');
       try { await addNameFonts(build,[proxy+'356200/base',tracker+'356200/base'],r.fontApk); }
