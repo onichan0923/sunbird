@@ -9,7 +9,7 @@
 <link rel="icon" href="data:,">
 <title>Sunbird · Android 修補器</title>
 <link rel="stylesheet" href="./style.css">
-<script type="module" src="./app.js?v=0.9.0-r2"></script>
+<script type="module" src="./app.js?v=0.9.0-r3"></script>
 </head>
 <body>
 <header><div class="wrap nav"><span class="brand">Sunbird</span><a href="https://github.com/onichan0923/sunbird/tree/android-system-appearance">GitHub ↗</a></div></header>
@@ -32,7 +32,7 @@
 <label>應用程式<select id="mode"><option value="side">與現有 Discord 並存</option><option value="replace">使用 com.discord 套件名稱</option></select></label>
 <div class="grid extra"><label id="package-label">套件名稱<input id="package" value="com.discord.phoenix" spellcheck="false" autocapitalize="none"></label><label>顯示名稱<input id="label" maxlength="50" placeholder="Discord Phoenix" autocomplete="off"></label></div>
 </div></section>
-<section><h2>插件</h2><div class="panel"><label class="check"><input id="theme" type="checkbox" checked><span><strong>M3E 主題</strong><small>0.11.22 · 跟隨系統外觀，Android 12 以上支援莫奈取色。手動安裝的舊版會覆蓋內建版，請一併更新。</small></span></label>
+<section><h2>插件</h2><div class="panel"><label class="check"><input id="theme" type="checkbox" checked><span><strong>M3E 主題</strong><small>0.11.23 · 跟隨系統外觀，Android 12 以上支援莫奈取色。手動安裝的舊版會覆蓋內建版，請一併更新。</small></span></label>
 <label class="check"><input id="font-changer" type="checkbox" name="official" value="font-changer" checked><span><strong>Font Changer</strong><small>官方 0.2.0 · 預設使用 Discord 字體。開啟插件設定，將 Font 選為 System 或匯入 TTF／OTF，然後重啟。</small></span></label>
 <label class="check"><input id="recover" type="checkbox"><span><strong>修復 M3E 白屏</strong><small>首次開啟時暫停 M3E，包括手動安裝的同名插件。保留登入、聊天資料及其他插件。</small></span></label>
 <label class="check"><input type="checkbox" name="official" value="taptap" checked><span><strong>Tap Tap</strong><small>連點兩下訊息即可回覆，連點自己的訊息可編輯</small></span></label>
@@ -54,6 +54,13 @@
 <label class="check"><input type="checkbox" name="official" value="text-replace"><span><strong>Text Replace</strong><small>依規則替換自己傳出的文字</small></span></label>
 <label class="check"><input type="checkbox" name="official" value="translate"><span><strong>Translate</strong><small>使用 Kagi 或 Google 翻譯訊息</small></span></label>
 <label class="check"><input type="checkbox" name="official" value="view-raw"><span><strong>View Raw</strong><small>檢視訊息的原始文字與 JSON</small></span></label>
+</details>
+<details id="icon-pack"><summary>M3E Rounded 圖標包 · 在火鳥內匯入</summary>
+<p>複製連結，在 Sunbird → Themes → Import an icon pack 貼上，然後在 Icon packs 啟用 M3E Rounded。圖標包可獨立使用，不必重新修補 APK。</p>
+<div class="links"><button type="button" id="copy-icons">複製圖標包連結</button>
+<a href="./icons/m3e/preview.png?v=1.0.0" target="_blank" rel="noopener">預覽</a>
+<a id="icons-url" href="./icons/m3e/manifest.json?v=1.0.0" download="m3e-rounded.json">下載 JSON</a></div>
+<small role="status" id="icon-copy-status"></small>
 </details>
 <details><summary>匯入本機插件</summary><label class="extra">選擇 JS 檔案<input id="plugins" type="file" multiple accept=".js"></label></details></div></section>
 <button class="primary" type="submit">修補 APK</button>

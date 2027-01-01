@@ -1,5 +1,5 @@
 // @description Material 3 Expressive theme with Android system appearance and dynamic color.
-// @version 0.11.22
+// @version 0.11.23
 // @author onichan0923
 // @enabled false
 // @permissions hooks
@@ -325,6 +325,17 @@
     }
     function paintDock(bar, notice = false) {
       let branch = bar;
+      if (!notice) {
+        const stack = parent(bar), slot = parent(stack);
+        if (kindOf(stack) === "stack" && stack.children.length === 1 && shellNode(slot) && slot.children.length === 4 && slot.children[3] === stack.id && interactive(slot)) {
+          const layers = children(slot).slice(0, 3);
+          if (layers.length === 3 && layers.every((n) => kindOf(n) === "view" && !n.children.length && !interactive(n))) {
+            for (const n of [stack, ...layers]) ui.update(n.id, clearBacking());
+            ui.update(slot.id, { ...clearBacking(), background: conversation.body });
+            branch = slot;
+          }
+        }
+      }
       for (let depth = 0; depth < 6; depth++) {
         const host = parent(branch);
         if (notice && aboveChatList(host, branch)) {
@@ -353,6 +364,12 @@
         radiusBottomRight: bottom
       };
     }
+    function clearBacking() {
+      return { ...plainSurface, ...drawerEdge, blur: null, activeBlur: null, activeBackground: 0, bgRadius: 0 };
+    }
+    function roundBacking(radius) {
+      return { ...clearBacking(), ...barRadii(radius, radius), radius, bgRadius: radius, activeRadius: radius };
+    }
     function commonFrame(a, b) {
       const chain = /* @__PURE__ */ new Set();
       for (let i = 0; a && a.id !== ui.root() && i < 9; a = parent(a), i++) chain.add(a.id);
@@ -376,7 +393,12 @@
       rememberLayout("composer", parent(parent(bar)) || parent(bar) || bar);
       const cancel = ui.find(contextCancel).map((id) => ui.node(id)).find((n) => n && commonFrame(n, bar));
       const contextBar = cancel && (knownContext?.id === cancel.id || paintContextBar(cancel));
-      ui.update(bar.id, { ...plainSurface, blur: null, background: conversation.control, clip: true, ...barRadii(contextBar ? 0 : 20, 20) });
+      ui.update(bar.id, {
+        ...roundBacking(20),
+        background: conversation.control,
+        clip: true,
+        ...contextBar && barRadii(0, 20)
+      });
       if (contextBar) {
         const entered = joinedBar?.cancel !== cancel.id;
         joinedBar = { bar: bar.id, cancel: cancel.id };
@@ -1804,11 +1826,11 @@
         const hasIdentity = (c) => contains(c, (leaf) => /avatar|current.user|user.profile|user.status/i.test(leaf.accessibilityId || "") || kindOf(leaf) === "image", 3);
         const end = parts[parts.length - 1];
         if (parts.length >= 2 && original(n)?.horizontal && shellNode(end) && parts.slice(0, -1).some(hasIdentity) && parts.slice(0, -1).some(actionLabel) && contains(end, (c) => interactive(c) || /notif|inbox|bell/i.test(c.accessibilityId || ""), 3)) {
-          const clear = { ...plainSurface, ...drawerEdge, blur: null };
-          ui.update(n.id, { ...clear, ...barRadii(30, 30), radius: 30, background: conversation.userBar });
+          const clear = clearBacking();
+          ui.update(n.id, { ...roundBacking(30), background: conversation.userBar });
           const bell = descendants(end, 3, 15).find((c) => shellNode(c) && interactive(c)) || end;
           for (let c = parent(bell); c && c.id !== n.id; c = parent(c)) ui.update(c.id, clear);
-          ui.update(bell.id, { ...clear, ...barRadii(22, 22), radius: 22, background: conversation.control });
+          ui.update(bell.id, { ...roundBacking(22), background: conversation.control });
           let face = bell;
           for (let i = 0; i < 3 && face.children.length === 1; i++) {
             face = ui.node(face.children[0]);
@@ -1818,19 +1840,23 @@
           for (const part of parts.slice(0, -1)) {
             if (kindOf(part) === "view" && interactive(part) && actionLabel(part)) ui.update(part.id, clear);
           }
-          for (let branch = n, i = 0; branch && i < 6; branch = parent(branch), i++) {
+          for (let branch = n, i = 0; branch && i < 8; branch = parent(branch), i++) {
             if (branch.id !== n.id) {
-              clearGradient(branch);
-              tintBacking(branch, conversation.header);
+              if (shellNode(branch) && (!interactive(branch) || branch.children.length === 1))
+                ui.update(branch.id, clear);
               for (const sibling of children(branch)) {
-                if (sibling.children.length || interactive(sibling) || !shellNode(sibling)) continue;
-                clearGradient(sibling);
-                tintBacking(sibling, conversation.header);
+                if (sibling.children.length || interactive(sibling) || !["stack", "view"].includes(kindOf(sibling))) continue;
+                const h = original(sibling)?.height;
+                ui.update(sibling.id, h > 0 && h <= 64 ? { ...clear, background: conversation.header } : clear);
               }
             }
             if (branch.id === dock.id) break;
           }
-          rememberLayout("user-dock", dock, 7);
+          for (let up = parent(dock), i = 0; shellNode(up) && i < 3; up = parent(up), i++) {
+            if (!["stack", "view"].includes(kindOf(up)) || up.children.length !== 1 || up.accessibilityId && !/dock/.test(up.accessibilityId)) break;
+            ui.update(up.id, clear);
+          }
+          rememberLayout("user-dock", parent(n) || dock, 7);
           return true;
         }
         if (depth < 6) for (const child of parts) queue.push([child, depth + 1]);
@@ -2131,7 +2157,7 @@
       editingMessage = null;
       if (joinedBar) {
         const bar = ui.node(joinedBar.bar);
-        if (bar) ui.update(bar.id, barRadii(20, 20));
+        if (bar) ui.update(bar.id, { ...roundBacking(20), background: conversation.control });
         joinedBar = null;
       }
       if (restore) {
@@ -2961,7 +2987,20 @@
         if (list || n.children.length > 3 || n !== row && n.accessibilityId) break;
       }
     }
+    function toolbarField(anchor) {
+      for (let n = anchor, i = 0; n && n.id !== ui.root() && i < 14; n = parent(n), i++) {
+        if (n.children.length !== 3 || !original(n)?.horizontal) continue;
+        const [back, field, filters] = children(n);
+        if (!field || !filters || !shellNode(field)) continue;
+        const named = contains(filters, (c) => c.accessibilityId === "search.filters", 4);
+        if (!named && !(anchor.accessibilityId === "search.input" && interactive(back) && field.children.length === 1 && contains(filters, interactive, 3) && contains(filters, (c) => kindOf(c) === "image", 4))) continue;
+        if (!interactive(back) && !contains(back, (c) => kindOf(c) === "image", 3)) continue;
+        if (anchor.accessibilityId === "search.filters" || anchor.id === field.id || childOf(anchor, field.id)) return field;
+      }
+    }
     function searchBox(anchor) {
+      const toolbar = toolbarField(anchor);
+      if (toolbar) return toolbar;
       const icon = (n) => kindOf(n) === "image" || iconBranch(n);
       let box = anchor, foundIcon = false;
       for (let n = anchor, i = 0; n && i < 7; n = parent(n), i++) {
@@ -2977,10 +3016,12 @@
       return box;
     }
     function paintPanelSearch(anchor, box = searchBox(anchor)) {
-      const clear = { ...plainSurface, ...drawerEdge, blur: null, activeBackground: 0, bgRadius: 0 };
-      for (const node of descendants(box, 8, 36)) {
+      const clear = clearBacking();
+      const nodes = descendants(box, 13, 72);
+      const input = nodes.find((n) => kindOf(n) === "input" || n.accessibilityId === "search.input");
+      for (const node of nodes) {
         const kind = kindOf(node);
-        const shape = node.id === box.id ? { ...clear, background: palette.row, radius: 22, ...barRadii(22, 22) } : clear;
+        const shape = node.id === box.id ? { ...roundBacking(22), background: palette.row, clip: true } : clear;
         if (kind === "input" || node.accessibilityId === "expression.search" || node.accessibilityId === "search.input") {
           ui.update(node.id, {
             ...shape,
@@ -2990,9 +3031,12 @@
           });
         } else if (kind === "text") ui.update(node.id, { color: palette.muted });
         else if (kind === "image") ui.update(node.id, { tint: palette.muted });
-        else if (shellNode(node)) ui.update(node.id, shape);
+        else if (["view", "stack", "hscroll", "scroll"].includes(kind)) {
+          const chip = node.accessibilityId === "search-chip" || node.id !== box.id && input && interactive(node) && !childOf(input, node.id) && actionLabel(node);
+          ui.update(node.id, chip ? { ...roundBacking(12), background: palette.track, activeBackground: palette.pressed } : shape);
+        }
       }
-      rememberLayout("panel-search", box);
+      rememberLayout("panel-search", box, 12);
     }
     function segmentBar(segment) {
       const named = expressionParts(segment)?.rail || panelAncestor(segment, expressionBars);
@@ -3133,10 +3177,15 @@
     }
     function paintSearchPage(anchor) {
       const page = searchPage(anchor);
-      if (!page) return;
-      const field = ui.findDown(page.id, "search.input", 10);
+      if (!page) {
+        const box2 = toolbarField(anchor);
+        if (box2) paintPanelSearch(anchor, box2);
+        return !!box2;
+      }
+      const field = ui.findDown(page.id, "search.input", 16);
       const input = field != null ? ui.node(field) : null;
-      const box = input && searchBox(input);
+      const filterId = ui.findDown(page.id, "search.filters", 9);
+      const box = filterId != null && toolbarField(ui.node(filterId)) || input && searchBox(input);
       const queue = [[page, 0]];
       for (let i = 0; i < queue.length && i < 88; i++) {
         const [n, depth] = queue[i], id = n.accessibilityId, kind = kindOf(n);
@@ -3151,16 +3200,16 @@
         if (depth < 6 && !["list", "scroll", "hscroll"].includes(kind))
           for (const kid of children(n).slice(0, 10)) queue.push([kid, depth + 1]);
       }
-      if (input) paintPanelSearch(input, box);
+      if (box) paintPanelSearch(input || anchor, box);
       rememberLayout("server-search", page, 7);
-      return !!input;
+      return !!box;
     }
     function paintPanel(node) {
       const name = node.accessibilityId || "";
       if (name.startsWith(memberMatch.prefix)) return paintMember(node);
       if (searchAnchors.includes(name)) return paintSearchPage(node);
       if (panelSearch.includes(name)) {
-        if (name === "search.input" && paintSearchPage(node)) return;
+        if ((name === "search.input" || name === "search-field") && paintSearchPage(node)) return;
         if (["expression.search", "expression-search", "xp-search"].includes(name) && paintExpression(node)) return;
         return paintPanelSearch(node);
       }
@@ -3205,55 +3254,120 @@
         if (!root || childOf(bar, root.id)) paintPanelTabs(bar, null, event.payload?.index ?? event.payload);
       });
     }
-    const pickerAnchors = ["media-grid", "mk-photos", "media-camera", "mk-handle", "mk-bar", "media-empty-action"];
-    const pickerCorners = /* @__PURE__ */ new Map();
-    function clearPickerCorners(all) {
-      for (const [id, record] of pickerCorners) {
-        const n = ui.node(id);
-        if (!all && n && n.children[0] === record.child) continue;
-        for (const remove of record.removers) remove();
-        if (n && n.children[0] === record.child) ui.update(id, { radiusTopLeft: record.left, radiusTopRight: record.right });
-        pickerCorners.delete(id);
+    const mediaActions = ["mk-photos", "mk-poll", "mk-thread", "mk-apps", "mk-files"];
+    const mediaBars = ["mk-bar", "mk-bar-wrap", "mk-accessories", "mk-footer"];
+    const pickerAnchors = [
+      "media-grid",
+      "media-camera",
+      "mk-handle",
+      "mk-sheet",
+      "mk-content",
+      "mk-background",
+      "media-empty-action",
+      ...mediaActions,
+      ...mediaBars
+    ];
+    let mediaSheet = null;
+    function paintMediaBar(row) {
+      const buttons = children(row);
+      if (buttons.length < 3 || buttons.length > 6 || !original(row)?.horizontal || !buttons.every((n) => contains(n, interactive, 2) && actionLabel(n) && contains(n, (c) => kindOf(c) === "image", 4))) return false;
+      ui.update(row.id, { ...roundBacking(24), background: palette.row });
+      for (let up = parent(row), i = 0; shellNode(up) && i < 3 && up.children.length === 1 && !interactive(up) && !["mk-content", "mk-sheet"].includes(up.accessibilityId); up = parent(up), i++) {
+        ui.update(up.id, clearBacking());
+      }
+      for (const button of buttons) {
+        const nodes = descendants(button, 5, 20);
+        const selected = nodes.some((n) => original(n)?.selected || n.checked);
+        for (const n of nodes) {
+          const kind = kindOf(n);
+          if (kind === "image") ui.update(n.id, { tint: selected ? palette.accent : palette.ink });
+          else if (kind === "text") ui.update(n.id, { color: selected ? palette.accent : palette.ink });
+          else if (kind === "view" || kind === "stack") ui.update(n.id, {
+            ...roundBacking(18),
+            background: selected && n.id === button.id ? palette.track : 0,
+            activeBackground: palette.pressed
+          });
+        }
+      }
+      rememberLayout("attachment-actions", row, 6);
+      return true;
+    }
+    function findMediaBar(root) {
+      const queue = [[root, 0]];
+      for (let i = 0; i < queue.length && i < 42; i++) {
+        const [n, depth] = queue[i];
+        if (!["view", "stack", "hscroll"].includes(kindOf(n)) || n.children.length > 7) continue;
+        if (paintMediaBar(n)) return true;
+        if (depth < 5 && !interactive(n)) for (const c of children(n)) queue.push([c, depth + 1]);
       }
     }
-    function cornerFace(side, radius, inside, outside) {
-      const gravity = "top|" + side;
-      return switchFace({ gravity, width: radius, height: radius, background: outside, clip: true }, [
-        switchFace({ gravity, width: radius * 2, height: radius * 2, radius, background: inside })
-      ]);
-    }
-    function pickerGrid(face) {
-      const queue = [[face, 0]];
-      for (let count = 0; queue.length && count < 48; count++) {
-        const [n, depth] = queue.shift(), shape = original(n);
-        if (shape?.kind === "scroll" || shape?.kind === "list" || n.children.length >= 6) return true;
-        if (depth < 5) for (const child of children(n)) queue.push([child, depth + 1]);
+    function mediaFrame(n) {
+      if (kindOf(n) !== "view" || n.children.length !== 3) return;
+      const [space, grip, contents] = children(n);
+      if (kindOf(space) !== "stack" || space.children.length || !original(grip)?.horizontal || !interactive(grip) || grip.children.length !== 1 || !contents) return;
+      const handle = ui.node(grip.children[0]);
+      if (kindOf(handle) !== "view" || handle.children.length || !(original(handle)?.height > 0 && original(handle).height <= 6)) return;
+      let grid = contents;
+      const path = [];
+      while (shellNode(grid) && !["list", "scroll"].includes(kindOf(grid)) && grid.children.length === 1 && path.length < 6) {
+        path.push(grid);
+        grid = ui.node(grid.children[0]);
       }
-      return false;
+      if (!["list", "scroll"].includes(kindOf(grid)) && grid?.accessibilityId !== "media-grid") return;
+      return { space, grip, handle, path, grid };
     }
     function paintPicker(anchor, discovered = false) {
-      if (discovered && anchor.sheet != null || menuAncestor(anchor) || panelAncestor(anchor, expressionRoots)) return;
-      let branch = anchor;
-      for (let depth = 0; branch && depth < 12; depth++, branch = parent(branch)) {
-        const face = original(branch), host = parent(branch);
-        if (!host || host.id === ui.root() || branch.accessibilityId === "composer") return;
-        if (!(face?.topLeft >= 8 && face.topRight >= 8 && Math.max(face.topLeft, face.topRight) <= 48) || face.horizontal || face.pressable || face.height != null && face.height < 100 || !["view", "stack"].includes(face.kind)) continue;
-        if (!branch.children.length || !ui.mount) return;
-        if (!pickerGrid(branch)) continue;
-        if (discovered && ["composer", "guild.menu", menuRoot, messageMatch].some((match) => ui.findDown?.(branch.id, match, 7) != null)) continue;
-        clearPickerCorners(false);
-        if (pickerCorners.has(branch.id)) return true;
-        const inside = face.fill ?? children(branch).map((n) => original(n)?.fill).find((color) => color != null) ?? palette.row;
-        const child = branch.children[0];
-        const removers = ["start", "end"].map((side) => ui.mount(
-          branch.id,
-          cornerFace(side, side === "start" ? face.topLeft : face.topRight, inside, conversation.body)
-        ));
-        ui.update(branch.id, { radiusTopLeft: 0, radiusTopRight: 0 });
-        pickerCorners.set(branch.id, { child, left: face.topLeft, right: face.topRight, removers });
-        rememberLayout("picker", host);
+      const name = anchor.accessibilityId;
+      if (menuAncestor(anchor) || panelAncestor(anchor, expressionRoots)) return;
+      if (mediaBars.includes(name)) {
+        if (findMediaBar(anchor)) return true;
+        if (name === "mk-bar") ui.update(anchor.id, { ...roundBacking(24), background: palette.row });
+        return;
+      }
+      if (mediaActions.includes(name)) {
+        for (let n = parent(anchor), i = 0; shellNode(n) && i < 5; n = parent(n), i++)
+          if (paintMediaBar(n)) return true;
+        return;
+      }
+      if (name === "media-camera") {
+        if (shellNode(anchor) && kindOf(anchor) !== "image") ui.update(anchor.id, { ...clearBacking(), background: palette.row });
+        for (const n of descendants(anchor, 4, 12))
+          if (kindOf(n) === "image") ui.update(n.id, { tint: palette.accent });
+      }
+      if (name === "mk-background" && !anchor.children.length && shellNode(anchor))
+        ui.update(anchor.id, { ...clearBacking(), background: palette.sheet });
+      for (let n = anchor, depth = 0; n && n.id !== ui.root() && depth < 11; n = parent(n), depth++) {
+        if (n.accessibilityId === "composer" || kindOf(n) === "navigator") break;
+        const face = n.children.length === 1 && kindOf(n) === "stack" ? ui.node(n.children[0]) : n;
+        const parts = mediaFrame(face);
+        if (!parts) continue;
+        const { space, grip, handle, path, grid } = parts;
+        const host = parent(face);
+        if (discovered && grid.accessibilityId !== "media-grid" && !(original(face)?.topLeft >= 8 && kindOf(host) === "stack" && host.children.length === 1)) continue;
+        if (kindOf(host) === "stack" && host.children.length === 1 && host.id !== ui.root())
+          ui.update(host.id, { ...clearBacking(), background: conversation.body });
+        const radius = original(face)?.topLeft || 24;
+        ui.update(face.id, { ...clearBacking(), ...barRadii(radius, 0), background: palette.sheet, clip: true });
+        for (const layer of [space, grip, ...path, grid]) ui.update(layer.id, clearBacking());
+        ui.update(handle.id, { background: palette.handle, bg: 0 });
+        mediaSheet = { id: face.id, grid: grid.id };
+        let branch = host;
+        for (let i = 0; branch && i < 3; i++) {
+          const up = parent(branch);
+          if (!shellNode(up) || up.children.length > 6) break;
+          if (children(up).some((c) => c.id !== branch.id && findMediaBar(c))) break;
+          branch = up;
+        }
+        rememberLayout("picker", host || face, 6);
         return true;
       }
+    }
+    function refreshPicker() {
+      for (const name of pickerAnchors) forLive(name, paintPicker);
+      if (!mediaSheet) return;
+      const face = ui.node(mediaSheet.id);
+      if (!face || mediaFrame(face)?.grid.id !== mediaSheet.grid) mediaSheet = null;
+      else paintPicker(face);
     }
     let pendingPicker;
     function stopPickerWatch() {
@@ -3271,7 +3385,7 @@
           return;
         }
         const n = ui.node(stamp.id);
-        if (n && paintPicker(n, true)) stopPickerWatch();
+        if (n && paintPicker(n, true) && mediaSheet && ui.node(mediaSheet.id)) stopPickerWatch();
       });
     }
     let bubbleSweepAt = 0;
@@ -3304,7 +3418,6 @@
       const next = colorsFor(dark);
       if (palette && activeDark === dark && Object.keys(next).every((k) => next[k] === palette[k])) return;
       activeDark = dark;
-      clearPickerCorners(true);
       removeSkins(true);
       if (editLayer) {
         editLayer.remove();
@@ -3334,7 +3447,7 @@
       for (const page of inboxPages) patch(page, { ...flat, background: conversation.body });
       rules.push(ui.patchProps(requestActions, { addOn: ["appeared"] }));
       rules.push(ui.patchProps(profilePager, { addOn: ["appeared", "layout"] }));
-      for (const name of [...panelAnchors, ...dockSlots])
+      for (const name of [...panelAnchors, ...dockSlots, ...pickerAnchors])
         rules.push(ui.patchProps(name, { addOn: ["appeared"] }));
       patch("composer", textField);
       patch(searchId, textField);
@@ -3360,7 +3473,7 @@
       forLive(messageMatch, styleChat);
       forLive({ prefix: "message.author:" }, photoOnly);
       for (const match of panelMatches) forLive(match, paintPanel);
-      for (const name of pickerAnchors) forLive(name, paintPicker);
+      refreshPicker();
       for (const name of ["date-divider", "unread-divider"]) forLive(name, clearLabelRules);
       forLive(menuMatch, styleMenu);
       forLive({ prefix: "phoenix." }, (n) => {
@@ -3406,6 +3519,7 @@
           forLive(menuRoot, (h) => rememberLayout("message-menu", h));
           for (const name of [...expressionRoots, ...tabBars, "search.input", "expression.search"]) forLive(name, paintPanel);
           for (const name of dockSlots) forLive(name, paintUserDock);
+          refreshPicker();
           if (lastList != null) rememberLayout("chat-viewport", parent(ui.node(lastList)));
           for (const id of seenPanels.keys()) rememberLayout("channel-pane", parent(ui.node(id)));
         }
@@ -3413,7 +3527,7 @@
       copyLayout: {
         type: "button",
         title: "\u8907\u88FD\u4ECB\u9762\u7D50\u69CB",
-        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.22", layouts: Object.fromEntries(layouts) }))
+        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.23", layouts: Object.fromEntries(layouts) }))
       }
     });
     recordLayouts = settings.inspect === true;
@@ -3692,6 +3806,10 @@
           if (match === name || match.prefix && name.startsWith(match.prefix)) visit(item);
         }
       }
+      if (pickerAnchors.includes(name)) {
+        const part = ui.node(event.node);
+        if (part?.accessibilityId === name) paintPicker(part);
+      }
       if (dockSlots.includes(name)) {
         const slot = ui.node(event.node);
         if (slot?.accessibilityId === name) paintUserDock(slot);
@@ -3710,6 +3828,11 @@
       else styleMenu(node);
     }));
     watchers.push(ui.onEvent("changeText", (event) => {
+      if (event.accessibilityId === "search.input") {
+        const field = ui.node(event.node);
+        if (field?.accessibilityId === "search.input") paintPanelSearch(field);
+        return;
+      }
       if (event.accessibilityId !== "composer") return;
       const value = typeof event.payload === "string" ? event.payload : event.payload && event.payload.text;
       if (typeof value !== "string") return;
@@ -3724,6 +3847,7 @@
       const n = ui.node(snapshot.id);
       const bar = panelBar(n);
       if (bar) return paintPanelTabs(bar);
+      if (mediaActions.includes(n?.accessibilityId)) return paintPicker(n);
       if (original(n)?.role === "radio") themeRadio(n);
       else if (isSocialTab(n)) refreshTabs(n);
     }));
@@ -3778,7 +3902,6 @@
       if (nativeScheme && phoenix.bridge) phoenix.bridge.invoke(9, 84, { [hostTheme.dark]: activeDark });
       finishDialogWatch();
       stopPickerWatch();
-      clearPickerCorners(true);
       tabOwners.clear();
       clearSurfaceTags(true);
       clearProfileFace();

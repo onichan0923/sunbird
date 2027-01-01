@@ -71,7 +71,7 @@ form.onsubmit=event=>{
   get('progress').hidden=false;get('status').textContent='準備瀏覽器修補器…';get('controls').disabled=true;
   get('output').scrollIntoView({block:'nearest'});
   try {
-    worker=new Worker(new URL('./worker.js?v=0.9.0-r2',import.meta.url),{type:'module'});
+    worker=new Worker(new URL('./worker.js?v=0.9.0-r3',import.meta.url),{type:'module'});
     worker.onmessage=({data})=>{
       if(data.kind==='error')return fail(data.message,data.download);
       if(data.kind==='progress'){get('status').textContent=data.message;return;}
@@ -87,3 +87,13 @@ form.onsubmit=event=>{
       official:Array.from(form.querySelectorAll('input[name="official"]:checked'), input=>input.value),plugins:Array.from(get('plugins').files)});
   } catch(error){fail(error.message,false);}
 };
+
+get('copy-icons').addEventListener('click',async()=>{
+  const status=get('icon-copy-status');
+  try {
+    await navigator.clipboard.writeText(get('icons-url').href);
+    status.textContent='已複製，請在火鳥中貼上連結。';
+  } catch {
+    status.textContent='請長按或右鍵點選「下載 JSON」，再選擇複製連結。';
+  }
+});
