@@ -47,7 +47,7 @@ use crate::{
 /// What happens when the user taps an in-app notification banner.
 pub enum BannerAction {
    None,
-   ApplyUpdate,
+   ApplyUpdate(phoenix_runtime::update::Scope),
    /// Opens the site, where iOS users patch a new IPA.
    OpenSite,
    /// Opens Settings on the Discord update page.
@@ -493,9 +493,7 @@ pub fn pressed(id: u32) -> Vec<Op> {
    let (ops, action) = patches().press_banner(id);
    match action {
       BannerAction::None => {},
-      BannerAction::ApplyUpdate => {
-         phoenix_runtime::update::apply();
-      },
+      BannerAction::ApplyUpdate(scope) => phoenix_runtime::update::apply_in(scope),
       BannerAction::OpenSite => {
          if let Err(err) = crate::picker::open(phoenix_runtime::update::SITE) {
             log::error!("opening {}: {err}", phoenix_runtime::update::SITE);

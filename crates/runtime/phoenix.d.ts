@@ -1146,6 +1146,8 @@ declare namespace Phoenix {
   }
 
   interface Api {
+    /** Available only to the Android fork's manual-updates plugin. */
+    manualUpdates?(): void;
     /** Android system resources. Each call returns a fresh snapshot. */
     readonly appearance?: {
       get(): SystemAppearance | null;

@@ -455,6 +455,24 @@ impl Site {
    }
 }
 
+/// The scope attached to a check or an update button. A plugin-only
+/// action must stay plugin-only even if the site changes before the tap.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scope {
+   All,
+   Plugins,
+}
+
+impl Scope {
+   const fn accepts(self, update: &Update) -> bool {
+      matches!(self, Self::All) || plugin_only(update)
+   }
+
+   const fn include_loader(self, offered: bool) -> bool {
+      matches!(self, Self::All) && offered
+   }
+}
+
 /// What the site has that this install lacks.
 #[derive(Clone)]
 pub struct Update {
@@ -783,7 +801,7 @@ fn is_day(date: &str) -> bool {
 
 /// Asks the site what this install lacks, and remembers it for [`found`].
 /// `None` means up to date.
-fn query() -> Result<Option<Update>, String> {
+fn query(scope: Scope) -> Result<Option<Update>, String> {
    let site = Site::fetch()?;
    let kept = crate::platform()
       .and_then(<dyn crate::Platform>::discord_build)
@@ -799,11 +817,12 @@ fn query() -> Result<Option<Update>, String> {
    // the newest loader's.
    let updates = loader_updates();
    let channel = channel();
-   // A development build is never offered the site's loader, but the site's
-   // plugins may need it, so each changed one is checked for what it declares.
-   let screen = updates.development() && wanted(&site.loader, VERSION, channel);
-   let loader = (kept.is_none() && offered(&site.loader, VERSION, channel, &updates))
-      .then(|| site.loader.clone());
+   // If the loader stays put, screen changed plugins for min-sunbird
+   // just as on development builds.
+   let screen = (updates.development() || scope == Scope::Plugins)
+      && wanted(&site.loader, VERSION, channel);
+   let offer = kept.is_none() && offered(&site.loader, VERSION, channel, &updates);
+   let loader = scope.include_loader(offer).then(|| site.loader.clone());
    // Plugins come along with an in-app loader update, so one tap brings both.
    // Elsewhere the site's plugins would run on this older loader, so they wait
    // for the new one.
@@ -946,7 +965,7 @@ fn needs_newer_loader(name: &str, wasm: bool, crc: u32) -> bool {
 /// Asks the site on this thread, for callers that act on the answer right
 /// away. `Ok(None)` means up to date.
 pub fn check_blocking() -> Result<Option<Update>, String> {
-   query()
+   query(Scope::All)
 }
 
 /// The loader the site keeps for the running Discord build, which its newest
@@ -1026,8 +1045,8 @@ pub fn check() {
 }
 
 /// [`query`], logging when it finds nothing.
-fn query_logged() -> Result<Option<Update>, String> {
-   let answer = query();
+fn query_logged(scope: Scope) -> Result<Option<Update>, String> {
+   let answer = query(scope);
    match &answer {
       Ok(Some(_)) => {},
       Ok(None) => log::info!("up to date ({VERSION})"),
@@ -1049,7 +1068,12 @@ fn announce(update: &Update) {
 
 /// [`check`] on this thread, for callers with more to do once it answers.
 pub fn check_and_notify() {
-   check_and_notify_with(false);
+   check_and_notify_with(Scope::All, false);
+}
+
+/// Check compatible plugins at startup without offering a new loader.
+pub fn check_plugins_and_notify() {
+   check_and_notify_with(Scope::Plugins, false);
 }
 
 /// Whether `update` is only newer plugins, with no new loader. Plugins
@@ -1064,11 +1088,11 @@ const fn plugin_only(update: &Update) -> bool {
 /// An update of plugins alone is applied straight away (hot-reloading them);
 /// anything with a newer loader is still offered for the user to take.
 pub fn check_and_apply_plugins() {
-   check_and_notify_with(true);
+   check_and_notify_with(Scope::All, true);
 }
 
-fn check_and_notify_with(apply_plugins: bool) {
-   let Ok(Some(update)) = query_logged() else {
+fn check_and_notify_with(scope: Scope, apply_plugins: bool) {
+   let Ok(Some(update)) = query_logged(scope) else {
       return;
    };
    let restored = restore_permissions(&update);
@@ -1079,7 +1103,7 @@ fn check_and_notify_with(apply_plugins: bool) {
          platform.notify(Notice::PluginsUpdated(&restored));
       }
    }
-   let Some(update) = found() else {
+   let Some(update) = found().filter(|update| scope.accepts(update)) else {
       return;
    };
    if apply_plugins && plugin_only(&update) {
@@ -1099,7 +1123,7 @@ pub fn check_now() {
       return;
    };
    thread::spawn(move || {
-      match query_logged() {
+      match query_logged(Scope::All) {
          Ok(Some(update)) => {
             drop(slot);
             announce(&update);
@@ -1136,6 +1160,11 @@ pub fn check_now() {
 /// Updates changed plugins over-the-air first (hot-reloading them live), then
 /// runs the in-app APK self-updater if a newer loader is available.
 pub fn apply() {
+   apply_in(Scope::All);
+}
+
+/// Recheck within the bounds of the update the user chose.
+pub fn apply_in(scope: Scope) {
    let Some(slot) = begin("Checking for updates...") else {
       log::info!("update apply: already running");
       crate::toast("Update already in progress...");
@@ -1144,14 +1173,17 @@ pub fn apply() {
    thread::spawn(move || {
       // The last check ran when Discord started, and the site may have shipped
       // since, so what it found can be out of date by the time this runs.
-      let update = query().unwrap_or_else(|err| {
+      let update = query(scope).unwrap_or_else(|err| {
          log::info!("update apply: {err}, using the last check");
-         found()
+         found().filter(|previous| scope.accepts(previous))
       });
       let Some(update) = update else {
          log::info!("update apply: up to date ({VERSION})");
          drop(slot);
-         crate::toast("Sunbird is up to date");
+         crate::toast(match scope {
+            Scope::All => "Sunbird is up to date",
+            Scope::Plugins => "Plugins are up to date",
+         });
          return;
       };
       apply_update(slot, &update);
@@ -2036,6 +2068,19 @@ mod tests {
       assert!(verify_asset("a.sh", b"#!/bin/sh", crc, script).is_ok());
       assert!(verify_asset("a.sh", b"#!/bin/sh", crc ^ 1, script).is_err());
       assert!(verify_asset("a.sh", b"MZ", crc, script).is_err());
+   }
+
+   #[test]
+   fn plugin_checks_cannot_offer_or_fall_back_to_a_loader() {
+      let mut available = update(&[]);
+      available.plugins.push("taptap".to_owned());
+      assert!(Scope::Plugins.accepts(&available));
+      available.loader = Some("1.0.0".to_owned());
+      assert!(!Scope::Plugins.include_loader(true));
+      assert!(!Scope::Plugins.accepts(&available));
+      assert!(Scope::All.include_loader(true));
+      assert!(!Scope::All.include_loader(false));
+      assert!(Scope::All.accepts(&available));
    }
 
    #[test]

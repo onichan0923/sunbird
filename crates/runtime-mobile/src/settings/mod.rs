@@ -139,7 +139,7 @@ enum Press {
    /// newer Discord.
    CheckUpdates,
    /// Apply the pending update in-app (OTA plugins / APK self-updater).
-   ApplyUpdate,
+   ApplyUpdate(phoenix_runtime::update::Scope),
    /// The site, to get the update [`crate::update`] found.
    OpenSite,
    /// The page that updates Discord itself, and starting that update.
@@ -476,8 +476,7 @@ pub fn start() {
       // Reads the APK here, so the General page finds it read.
       crate::app_icon::installed();
       // Sunbird's banner first, since a banner replaces the one showing.
-      phoenix_runtime::update::check_and_notify();
-      crate::discord_update::check();
+      crate::manual_updates::startup();
    });
    #[cfg(not(target_os = "android"))]
    phoenix_runtime::update::check();

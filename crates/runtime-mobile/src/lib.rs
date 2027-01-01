@@ -27,6 +27,7 @@ mod js;
 #[cfg(target_os = "android")] mod jvm;
 #[cfg(target_os = "android")] mod loader;
 #[cfg(any(target_os = "android", target_os = "ios"))] mod located;
+#[cfg(target_os = "android")] mod manual_updates;
 mod patches;
 mod picker;
 #[cfg(target_os = "android")] mod secrets;
@@ -109,6 +110,18 @@ use crate::patches::banners::{
    self,
    BannerAction,
 };
+
+fn update_scope(update: &phoenix_runtime::update::Update) -> phoenix_runtime::update::Scope {
+   use phoenix_runtime::update::Scope;
+
+   #[cfg(target_os = "android")]
+   if manual_updates::enabled() && update.loader.is_none() {
+      return Scope::Plugins;
+   }
+   #[cfg(target_os = "ios")]
+   let _ = update;
+   Scope::All
+}
 
 struct Mobile;
 
@@ -193,6 +206,8 @@ impl Platform for Mobile {
    ) -> rquickjs::Result<()> {
       #[cfg(target_os = "android")]
       api.set("appearance", appearance::object(ctx, plugin)?)?;
+      #[cfg(target_os = "android")]
+      manual_updates::register(ctx, api, plugin)?;
       js::messages::patch_api(ctx, plugin, permissions, api, messages)?;
       api.set("themes", js::themes::object(ctx, plugin)?)?;
       if permissions.allows(Permission::Hooks) {
@@ -203,6 +218,8 @@ impl Platform for Mobile {
    }
 
    fn unload(&self, ctx: &Ctx<'_>, plugin: &str) {
+      #[cfg(target_os = "android")]
+      manual_updates::unload(plugin);
       js::unload(ctx, plugin);
       themes::looks::release(&themes::looks::Owner::Js(plugin.to_owned()));
    }
@@ -525,6 +542,7 @@ impl Platform for Mobile {
    fn notify(&self, notice: Notice<'_>) {
       match notice {
          Notice::UpdateAvailable(update) => {
+            let scope = update_scope(update);
             let in_app = self.loader_updates().in_app();
             // The IPA is signed, so iOS takes a new loader only from a
             // reinstall, and non-in-app Android installs cannot self-repatch.
@@ -535,7 +553,7 @@ impl Platform for Mobile {
                   BannerAction::None
                }
             } else {
-               BannerAction::ApplyUpdate
+               BannerAction::ApplyUpdate(scope)
             };
             let body = update.loader.as_ref().map_or_else(
                || {
@@ -554,8 +572,13 @@ impl Platform for Mobile {
                   }
                },
             );
+            let title = if scope == phoenix_runtime::update::Scope::Plugins {
+               "Plugin updates available"
+            } else {
+               "Sunbird update available"
+            };
             banners::show_banner(
-               "Sunbird update available".to_owned(),
+               title.to_owned(),
                Some(body),
                Some("res://ic_mana_puzzle_piece_retry".to_owned()),
                Some(ACCENT),

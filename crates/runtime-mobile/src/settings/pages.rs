@@ -551,7 +551,7 @@ fn sunbird_item() -> Option<Tree> {
    } else if by_hand {
       cfg!(target_os = "ios").then(|| pill("Site", Press::OpenSite))
    } else {
-      Some(pill("Update", Press::ApplyUpdate))
+      Some(pill("Update", Press::ApplyUpdate(crate::update_scope(&update))))
    };
    let mut kids = vec![heading(
       badge(Role::Positive.argb(), 0xFFFF_FFFF, 44.0, ICON_RELOAD),

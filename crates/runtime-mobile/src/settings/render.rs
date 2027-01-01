@@ -373,7 +373,7 @@ impl Settings {
             Press::Submit(Field::Repository | Field::Setting(..) | Field::ThemeParam(..))
             | Press::SaveCode(_)
             | Press::Reload(_)
-            | Press::ApplyUpdate
+            | Press::ApplyUpdate(_)
             | Press::Listed(_)
             | Press::RepoListed(..)
             | Press::RemoveRepo(_)

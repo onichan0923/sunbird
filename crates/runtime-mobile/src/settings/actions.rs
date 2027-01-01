@@ -321,9 +321,7 @@ fn press(pressed: Press) {
       Press::RemoveRepo(index) => remove_repo(index),
       Press::RefetchRepos => repos::fetch_all(true),
       Press::CheckUpdates => check_updates(),
-      Press::ApplyUpdate => {
-         phoenix_runtime::update::apply();
-      },
+      Press::ApplyUpdate(scope) => phoenix_runtime::update::apply_in(scope),
       Press::OpenSite => {
          if let Err(err) = crate::picker::open(phoenix_runtime::update::SITE) {
             log::error!("opening {}: {err}", phoenix_runtime::update::SITE);
