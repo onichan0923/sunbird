@@ -1,0 +1,23 @@
+{
+  "arm64": {
+    "bytes": 24436800,
+    "sha256": "4e2edf4167e010bb7f7de42d55882496da157fb10cf709b5f5782e73a2761785",
+    "parts": [
+      "files/c8eecb3/arm64.so.gz"
+    ]
+  },
+  "armv7": {
+    "bytes": 16798044,
+    "sha256": "b050e38edc802910337602346b894cd4b702e63e8b709836a517ce6501062179",
+    "parts": [
+      "files/c8eecb3/armv7.so.gz"
+    ]
+  },
+  "wasm": {
+    "bytes": 1557253,
+    "sha256": "daf0b893504207d9816ba3b1ba81461d150e88c88a0e2f72d8ad96b35f28e636",
+    "parts": [
+      "files/c8eecb3/patcher_web.wasm.gz"
+    ]
+  }
+}
