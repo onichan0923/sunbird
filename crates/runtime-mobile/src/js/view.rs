@@ -188,6 +188,8 @@ pub fn add_view_hooks<'js>(
    ui.set("androidControlSurfaces", true)?;
    #[cfg(target_os = "android")]
    ui.set("androidUploadInsets", true)?;
+   #[cfg(target_os = "android")]
+   ui.set("androidReplyPaint", true)?;
    add_palette_hook(ctx, plugin, ui)?;
    let owner = plugin.to_owned();
    ui.set(

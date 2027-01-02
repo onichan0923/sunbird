@@ -210,6 +210,25 @@ pub(crate) fn channel_table(words: &[i32]) -> Option<&[[i32; ENTRY]]> {
    words.get(HEADER..)?.as_chunks::<ENTRY>().0.get(..count)
 }
 
+/// Omit one paint output without renumbering slots or rewriting the driver's
+/// build-specific descriptor. A lone output leaves no animation to attach.
+pub(crate) fn without_channel(words: &[i32], channel: i32) -> Option<Value> {
+   let entries = channel_table(words)?;
+   let count = entries.iter().filter(|e| e[0] != channel).count();
+   if count == entries.len() {
+      return None;
+   }
+   if count == 0 {
+      return Some(Value::Null);
+   }
+   let mut out = vec![MAGIC, i32::try_from(count).ok()?];
+   for entry in entries.iter().filter(|e| e[0] != channel) {
+      out.extend_from_slice(entry);
+   }
+   out.extend_from_slice(&words[HEADER + entries.len() * ENTRY..]);
+   Some(Value::Words(out))
+}
+
 impl TryFrom<Vec<i32>> for Worklet {
    type Error = WorkletError;
 

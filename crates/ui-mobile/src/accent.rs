@@ -2,6 +2,7 @@
 //! changes.
 mod animated;
 mod canvas;
+mod replies;
 
 use std::collections::{
    HashMap,
@@ -403,6 +404,11 @@ fn replacement(
    palette: Option<Palette>,
    system_font: bool,
 ) -> Option<Value> {
+   if let Some(p) = palette
+      && let Some(mapped) = replies::replacement(mirror, id, prop, v, p)
+   {
+      return Some(mapped);
+   }
    if blur(prop) {
       return themed_blur(mirror, id, v, palette?);
    }
@@ -550,6 +556,7 @@ impl Accents {
          if default_family {
             props.push((Prop::FONT_FAMILY, Value::Null));
          }
+         let missing_tint = self.track_tint(mirror, *id, props);
          let font = global_font || uses_system_font(mirror, *id, &self.font_roots);
          let family_changed = !default_family
             && (font || palette.is_some_and(|p| p.system_links))
@@ -559,16 +566,15 @@ impl Accents {
             if *prop == canvas::EDITS {
                changed |= self.expand_draw_edits(mirror, palette, *id, prop, value);
             }
-            if *prop == crate::prop!("worklet") {
+            if *prop == replies::WORKLET {
                self.animated.bind(*id, value);
-               continue;
             }
-            if matches!(*prop, Prop::ACCESSIBILITY_ID | Prop::ROLE | Prop::COLOR)
+            if matches!(*prop, Prop::ACCESSIBILITY_ID | Prop::ROLE | Prop::COLOR | Prop::URI)
                || matches!(prop.name(), Some("background" | "bg" | "blur"))
             {
                roots.push(*id);
             }
-            let candidate = candidate(*prop, value);
+            let candidate = candidate(*prop, value) || replies::candidate(mirror, *id, *prop, value);
             if !candidate {
                self.remove(*id, *prop);
                continue;
@@ -589,7 +595,7 @@ impl Accents {
          if family_changed && let Some(saved) = self.originals.get_mut(id) {
             changed |= refresh_inherited_runs(saved, props, mirror, *id, palette, font);
          }
-         if default_family && props.last().is_some_and(|(_, v)| *v == Value::Null) {
+         if (default_family || missing_tint) && props.last().is_some_and(|(_, v)| *v == Value::Null) {
             props.pop();
          }
       }
@@ -616,6 +622,18 @@ impl Accents {
          }
       }
       changed
+   }
+
+   // Some swipe images receive tint solely through a worklet. Keep the
+   // absent prop as well, so unload can restore both together.
+   fn track_tint(&self, mirror: &Mirror, id: i32, props: &mut crate::Props) -> bool {
+      if !replies::needs_tint(mirror, id, props)
+         || self.originals.get(&id).is_some_and(|v| v.iter().any(|p| p.key == Prop::TINT))
+      {
+         return false;
+      }
+      props.push((Prop::TINT, Value::Null));
+      true
    }
 
    fn expand_draw_edits(
@@ -871,7 +889,7 @@ mod tests {
          props: vec![(bg, neutral), (stroke, Value::Null)],
       }]);
       a.set("theme", None);
-      assert!(a.refresh(&m).is_empty());
+      assert_eq!(a.refresh(&m), [] as [Op; 0]);
       a.set("theme", Some(PINK));
       send(&mut m, &mut a, vec![Op::Update {
          id:    1,
@@ -887,7 +905,7 @@ mod tests {
          )]),
       ]);
       a.set("theme", Some(DARK));
-      assert!(a.refresh(&m).is_empty());
+      assert_eq!(a.refresh(&m), [] as [Op; 0]);
    }
 
    #[test]
@@ -1109,7 +1127,7 @@ mod tests {
          Value::Map(vec![("font".into(), text("aiglyphs"))]),
          Value::Obj(vec![(crate::prop!("image").key(), Value::Obj(vec![]))]),
       ];
-      let mut data = vec![normal.clone()];
+      let mut data = vec![normal];
       data.extend_from_slice(&special);
       let spans = crate::prop!("spans");
       let raw = Value::Arr(data);
@@ -1176,6 +1194,120 @@ mod tests {
       );
    }
 
+   fn message_row() -> Op {
+      create(10, ViewKind::View, vec![(
+         Prop::ACCESSIBILITY_ID, Value::Str("message-row".into()),
+      )])
+   }
+
+   #[test]
+   fn swipe_tint_cannot_be_reapplied_by_motion_after_late_attachment() {
+      use crate::motion::MAGIC;
+      let (mut m, mut a) = (Mirror::default(), Accents::default());
+      a.set("m3e", Some(DARK));
+      let key = replies::WORKLET;
+      let program = Value::Words(vec![MAGIC, 2, 11, 1, 31, 32, 33, 34, 7, 0, 77, 77, 77, 77, 0, -1, 9]);
+      let alpha = Value::Words(vec![MAGIC, 1, 7, 0, 77, 77, 77, 77, 0, -1, 9]);
+      let icon = |id, name: &str| create(id, ViewKind::Image, vec![
+         (Prop::URI, Value::Str(format!("res://{name}"))),
+         (key, program.clone()),
+      ]);
+      let before = send(&mut m, &mut a, vec![
+         message_row(),
+         create(11, ViewKind::Stack, vec![]),
+         create(12, ViewKind::SwipeFill, vec![]),
+         create(13, ViewKind::Stack, vec![]),
+         icon(14, "ic_circle_fill"),
+         icon(15, "ic_swipe_reply"),
+         icon(16, "ic_circle_fill"),
+         Op::Children { id: 11, ids: vec![16] },
+         Op::Children { id: 13, ids: vec![14, 15] },
+      ]);
+      assert_eq!(get(&before, 14, key), Some(&program));
+      assert_eq!(get(&before, 14, Prop::TINT), None);
+      let linked = send(&mut m, &mut a, vec![Op::Children { id: 10, ids: vec![11,12,13] }]);
+      assert_eq!(get(&linked, 14, key), Some(&alpha));
+      assert_eq!(get(&linked, 15, key), Some(&alpha));
+      assert_eq!(get(&linked, 14, Prop::TINT), Some(&color(DARK.on_primary)));
+      assert_eq!(get(&linked, 15, Prop::TINT), Some(&color(DARK.primary)));
+      assert_eq!(get(&linked, 16, key), None);
+      assert_eq!(get(&linked, 16, Prop::TINT), None);
+
+      let redraw = send(&mut m, &mut a, vec![Op::Update {
+         id: 14, props: vec![(key, program.clone()), (Prop::TINT, color(0xFF58_65F2))],
+      }]);
+      assert_eq!(get(&redraw, 14, key), Some(&alpha));
+      assert_eq!(get(&redraw, 14, Prop::TINT), Some(&color(DARK.on_primary)));
+      a.set("m3e", Some(PINK));
+      let light = a.refresh(&m);
+      assert_eq!(get(&light, 14, Prop::TINT), Some(&color(PINK.on_primary)));
+      assert_eq!(get(&light, 15, Prop::TINT), Some(&color(PINK.primary)));
+      a.set("m3e", None);
+      let restore = a.refresh(&m);
+      assert_eq!(get(&restore, 14, key), Some(&program));
+      assert_eq!(get(&restore, 14, Prop::TINT), Some(&color(0xFF58_65F2)));
+      assert_eq!(get(&restore, 15, Prop::TINT), Some(&Value::Null));
+   }
+
+   #[test]
+   fn unnamed_swipe_images_resolve_only_in_the_action_stack() {
+      let (mut m, mut a) = (Mirror::default(), Accents::default());
+      let mut ops = vec![message_row(), create(11, ViewKind::SwipeFill, vec![])];
+      for id in 12..=15 {
+         ops.push(create(id, ViewKind::Stack, vec![]));
+      }
+      for id in 16..=19 {
+         ops.push(create(id, ViewKind::Image, vec![(replies::WORKLET,
+            Value::Words(vec![crate::motion::MAGIC, 1, 11, 1, 1, 2, 3, 4]))]));
+      }
+      for (id, ids) in [(10, vec![11,12]), (12, vec![13]), (13, vec![14,18,19]), (14, vec![15]), (15, vec![16,17])] {
+         ops.push(Op::Children { id, ids });
+      }
+      assert_eq!(send(&mut m, &mut a, ops.clone()), ops);
+      a.set("m3e", Some(DARK));
+      let enabled = a.refresh(&m);
+      for id in 16..=19 {
+         assert_eq!(get(&enabled, id, replies::WORKLET), Some(&Value::Null));
+         assert_eq!(get(&enabled, id, Prop::TINT), Some(&color(if id < 18 { DARK.on_primary } else { DARK.primary })));
+      }
+      let recycled = send(&mut m, &mut a, vec![
+         Op::Delete { ids: vec![16] },
+         create(16, ViewKind::Image, vec![]),
+      ]);
+      assert_eq!(get(&recycled, 16, Prop::TINT), None);
+      assert_eq!(get(&a.refresh(&m), 16, replies::WORKLET), None);
+   }
+
+   #[test]
+   fn reply_backing_is_scoped_and_does_not_depend_on_a_row_event() {
+      let (mut m, mut a) = (Mirror::default(), Accents::default());
+      let key = replies::WORKLET;
+      let bg = crate::prop!("background");
+      let program = Value::Words(vec![crate::motion::MAGIC, 1, 8, 1, 1, 2, 3, 4]);
+      let purple = color(0xFF34_2945);
+      a.set("m3e", Some(DARK));
+      let ops = send(&mut m, &mut a, vec![
+         message_row(),
+         create(11, ViewKind::Stack, vec![(key,program.clone())]),
+         create(12, ViewKind::View, vec![(bg,purple.clone()),(key,program.clone())]),
+         create(13, ViewKind::Stack, vec![]),
+         create(14, ViewKind::Stack, vec![(bg, purple.clone())]),
+         create(15, ViewKind::SwipeFill, vec![]),
+         Op::Children { id: 13, ids: vec![14] },
+         Op::Children { id: 10, ids: vec![11,12,13,15] },
+      ]);
+      assert_eq!(get(&ops, 11, key), Some(&Value::Null));
+      assert_eq!(get(&ops, 12, key), Some(&program));
+      assert_eq!(get(&ops, 12, bg), Some(&purple));
+      assert_eq!(get(&ops, 14, bg), Some(&color(DARK.container)));
+      let changed = send(&mut m, &mut a, vec![Op::Update {
+         id: 10, props: vec![(bg, color(0x4059_64F1))],
+      }]);
+      assert_eq!(get(&changed, 10, bg), Some(&color(0x40EF_B3C5)));
+      a.set("m3e", None);
+      assert_eq!(get(&a.refresh(&m), 11, key), Some(&program));
+   }
+
    #[test]
    fn native_color_motion_uses_monet_targets_and_keeps_the_spring() {
       let (mut m, mut a) = (Mirror::default(), Accents::default());
@@ -1216,7 +1348,7 @@ mod tests {
       }]);
       assert!(matches!(&ops[0],Op::Motion{words} if *words==neutral));
       send(&mut m, &mut a, vec![Op::Delete { ids: vec![1] }]);
-      assert!(a.refresh(&m).is_empty());
+      assert_eq!(a.refresh(&m), [] as [Op; 0]);
    }
 
    #[test]
