@@ -381,7 +381,47 @@
     }
   }
 
+  // Phoenix can redraw a focus ring or an animated selection after the
+  // focus/press event. Hold only the decoration of the matched controls.
+  const heldPaint = new Map();
+  function keepPaint(id, props) {
+    if (typeof ui.holdProps !== "function") return ui.update(id, props);
+    const key = JSON.stringify(props), old = heldPaint.get(id);
+    if (old?.key === key) return ui.update(id, props);
+    old?.remove();
+    if (!old && heldPaint.size >= 128) {
+      const first = heldPaint.keys().next().value;
+      heldPaint.get(first).remove();
+      heldPaint.delete(first);
+    }
+    heldPaint.set(id, { key, remove: ui.holdProps(id, props) });
+  }
+
+  function releasePaint() {
+    for (const paint of heldPaint.values()) paint.remove();
+    heldPaint.clear();
+  }
+
+  function suppressDecoration(node) {
+    keepPaint(node.id, { ...clearBacking(), worklet: null, opacity: 0, activeOpacity: 0, pointerEvents: "none" });
+  }
+
+  // Only the passive sibling of the query row paints the outline. The
+  // pressable empty stack inside that row is the clear button.
+  function outlinedSearch(input, stop) {
+    for (let row = parent(input), i = 0; row && i < 12 && row.id !== stop; row = parent(row), i++) {
+      const frame = parent(row);
+      if (!shellNode(frame) || frame.children.length !== 2 || frame.children[0] !== row.id ||
+          !original(row)?.horizontal || row.children.length < 2) continue;
+      const overlay = ui.node(frame.children[1]);
+      if (kindOf(overlay) === "stack" && !overlay.children.length && !interactive(overlay))
+        return { frame, overlay };
+    }
+  }
+
   function styleSearch(input) {
+    const outlined = outlinedSearch(input);
+    if (outlined) return paintPanelSearch(input, outlined.frame);
     // Captured Discord layout: frame > row > [search icon wrapper, input].
     const row = parent(input), frame = parent(row);
     if (!frame || row.children.length !== 2 || row.children[1] !== input.id ||
@@ -904,7 +944,7 @@
   }
 
   function segmentTrack() {
-    return { ...plainSurface, blur: null, background: conversation.control, radius: 999, clip: true };
+    return { ...roundBacking(999), background: conversation.control, clip: true };
   }
 
   function paintTabs(root) {
@@ -947,7 +987,7 @@
     }
     tabs.forEach((tab,i) => {
       const checked = states[i] ?? (typeof states[1-i] === "boolean" && !states[1-i]);
-      ui.update(tab.id,{...plainSurface,blur:null,background:checked ? palette.accent : 0,radius:18});
+      ui.update(tab.id,{ ...roundBacking(18), background: checked ? palette.accent : 0, align: "center", justify: "center" });
       for (const n of descendants(tab,4,14)) if (kindOf(n) === "text")
         ui.update(n.id,{background:0,bg:0,color:checked ? palette.onAccent : palette.ink});
     });
@@ -993,7 +1033,14 @@
         backing = children(host).find(n => n.id !== node.id && kindOf(n) === "stack" &&
           !interactive(n) && !n.children.length && original(n)?.brandFill);
     }
-    if (backing || parts.some(n => original(n)?.brandFill) || icon.uri === "res://ic_mana_pencil")
+    // On 360208 the icon can be replaced by an icon pack and the brand
+    // fill may be missing at mount. The action sits right before the tabs.
+    const column = parent(host);
+    const slot = column?.children.indexOf(host.id);
+    const next = slot >= 0 ? column.children[slot + 1] : null;
+    const beforeTabs = next != null && kindOf(host) === "stack" && host.children.length === 1 &&
+      original(node)?.horizontal && descendants(ui.node(next), 5, 16).some(searchTabStrip);
+    if (beforeTabs || backing || parts.some(n => original(n)?.brandFill) || icon.uri === "res://ic_mana_pencil")
       return { node, backing };
   }
 
@@ -1027,10 +1074,24 @@
         bar ??= node;
         continue;
       }
+      // The bottom shortcuts have their own fade and a pressable wrapper.
+      // That local gradient says nothing about the profile theme.
+      if (info?.gradient && info.horizontal && node.children.length === 1) {
+        const holder = ui.node(node.children[0]);
+        if (descendants(holder, 3, 18).some(ownNavigation)) {
+          ui.update(node.id, clearBacking());
+          ui.update(holder.id, { ...roundBacking(24), background: palette.row });
+        }
+        continue;
+      }
       if (ownNavigation(node)) continue;
+      // The banner, avatar ring and custom status share this header.
+      if (kind === "stack" && node.children.length === 5 && parent(node)?.children[0] === node.id &&
+          parent(node).children.length === 2 && ui.findDown?.(parent(node).id, "you-tab-pages", 4) != null) continue;
       if (kind === "hscroll" && id !== "you-tab-pages" && id !== "you-tab-pager") continue;
       if (info?.gradient) {
-        if (info.gradientColors && (depth <= 2 || ownRoots.includes(id) || id === "you-scroll"))
+        if (info.gradientColors && (depth === 0 || ownRoots.includes(id) || id === "you-scroll" ||
+            (depth <= 2 && !node.children.length && !info.horizontal)))
           themed = info.gradientColors;
         if (!node.children.length) continue;
       }
@@ -1055,8 +1116,8 @@
     if (edit) {
       const skin = colors || palette;
       if (edit.backing) ui.update(edit.backing.id, clearBacking());
-      paintButton(edit.node, skin.accent, skin.onAccent);
-      ui.update(edit.node.id, { ...roundBacking(22), background: skin.accent, activeBackground: mix(skin.accent, skin.onAccent, 0.12) });
+      if (!colors) primaryAction(edit.node, actionLabel(edit.node), 22);
+      paintButton(edit.node, skin.accent, skin.onAccent, null, keepPaint, roundBacking(22));
     }
     if (bar) paintPanelTabs(bar, null, undefined, { own: true, colors });
     rememberLayout("own-profile", frame, 10);
@@ -1281,11 +1342,11 @@
     ui.update(rail.id, { ...segmentTrack(), background: colors.track, ...(pair && {
       width: railWidth, minWidth: slotWidth == null ? 0 : railWidth, minHeight: 44, padding: [4, 4, 4, 4], gap: 0, margin: 0
     }) });
-    ui.update(indicator.id, { opacity: 0 });
+    suppressDecoration(indicator);
     entries.forEach((tab, i) => {
       const selected = active === i, ink = selected ? colors.onAccent : colors.ink;
       const inset = original(tab)?.padding;
-      ui.update(tab.id, { ...plainSurface, background: selected ? colors.accent : 0, radius: 999,
+      ui.update(tab.id, { ...roundBacking(999), background: selected ? colors.accent : 0,
         minHeight: 36, padding: [inset?.[0] || 0, 0, inset?.[2] || 0, 0], align: "center", justify: "center",
         ...(pair && { width: slotWidth ?? "wrap", flex: slotWidth == null ? 1 : 0, minWidth: slotWidth ?? 0, margin: 0, padding: 0 }) });
       const label = actionLabel(tab);
@@ -1382,6 +1443,47 @@
     const [inset, line, ,header] = children(body);
     if (!shellNode(header) || !header.children.length || !inset || inset.children.length || !line || line.children.length) return;
     for (const n of [body, inset, line, header]) ui.update(n.id, { background: palette.canvas });
+  }
+
+  // Channel settings uses a centred toolbar without a settings-*-title
+  // anchor. Limit the fallback to the navigation row beside the edit form.
+  const channelSettings = ["channel.settings.name", "channel-topic", "channel-settings"];
+  function channelSettingsChrome(anchor) {
+    let scroll = anchor;
+    if (anchor.accessibilityId === "channel-settings") {
+      const field = ui.findDown?.(anchor.id, "channel.settings.name", 10) ??
+        ui.findDown?.(anchor.id, "channel-topic", 10);
+      if (field == null) return;
+      scroll = ui.node(field);
+    }
+    for (let i = 0; scroll && i < 10 && !["scroll", "list"].includes(kindOf(scroll)); i++) scroll = parent(scroll);
+    if (!scroll || !["scroll", "list"].includes(kindOf(scroll))) return;
+    paintSettingsChrome(scroll);
+    for (let branch = scroll, i = 0; i < 5; i++) {
+      const body = parent(branch);
+      if (!shellNode(body) || body.children.length > 6) return;
+      for (const header of children(body)) {
+        if (header.id === branch.id || !shellNode(header) || !header.children.length) continue;
+        const parts = descendants(header, 6, 38);
+        if (parts.some(n => ["scroll", "list", "navigator", "input"].includes(kindOf(n))) ||
+            !parts.some(n => kindOf(n) === "text") ||
+            !(parts.some(n => n.accessibilityId === "nav.back") ||
+              (parts.some(n => kindOf(n) === "image") && parts.some(interactive) &&
+                parts.some(n => original(n)?.horizontal && n.children.length >= 3)))) continue;
+        rememberLayout("channel-settings", body, 6);
+        ui.update(body.id, { background: palette.canvas });
+        // Preserve the back button, save state, and title typography.
+        const layers = [header];
+        for (const n of layers) {
+          if (!shellNode(n) || interactive(n) || n.accessibilityId === "nav.back") continue;
+          if (n.id === header.id || original(n)?.opaque || original(n)?.backplate)
+            ui.update(n.id, { ...clearBacking(), background: n.id === header.id ? palette.canvas : 0 });
+          layers.push(...children(n));
+        }
+        return;
+      }
+      branch = body;
+    }
   }
 
   function settingsFromTitle(title) {
@@ -2946,14 +3048,14 @@
       activeBackgroundGradient: null, activeBackground: mix(fill, palette.ink, 0.08) };
   }
 
-  function paintButton(button, fill, ink, label = null) {
-    ui.update(button.id, buttonPaint(fill));
+  function paintButton(button, fill, ink, label = null, paint = ui.update, shape = {}) {
+    paint(button.id, { ...shape, ...buttonPaint(fill) });
     for (const n of descendants(button, 5, 24)) {
       if (n.id === button.id) continue;
       const kind = kindOf(n);
-      if (kind === "text" || kind === "markup" || n.id === label?.id) ui.update(n.id, { background: 0, color: ink });
-      else if (kind === "image") ui.update(n.id, { tint: ink });
-      else if (shellNode(n)) ui.update(n.id, { background: 0, bg: 0, blur: null, backgroundGradient: null });
+      if (kind === "text" || kind === "markup" || n.id === label?.id) paint(n.id, { background: 0, color: ink });
+      else if (kind === "image") paint(n.id, { tint: ink });
+      else if (shellNode(n)) paint(n.id, { background: 0, bg: 0, blur: null, backgroundGradient: null });
     }
   }
 
@@ -3203,7 +3305,10 @@
   const searchBars = ["search-tabs", "search-tabs-row"];
   const searchRoots = ["search-root", "search-screen", "search-frame", "search-stack"];
   const searchAnchors = [...searchRoots, "search-pages", "search-page", "search-results", "search.filters"];
-  const tabBars = [...expressionBars, ...searchBars, "channel-details-tab-bar"];
+  const tabBars = [...expressionBars, ...searchBars, "channel-details-tab-bar", "members-tabs",
+    "profile-edit-tab-bar", "profile-refresh-tab-bar", "nitro-home-tabs-bar"];
+  const panelPagers = ["channel-details-pages", "search-pages", "you-tab-pages", "you-tab-pager",
+    "profile-edit-pages", "profile-refresh-pages"];
   const panelSearch = ["search.input", "search-field", "expression.search", "expression-search", "xp-search", "channel-details-search-bar"];
   const detailHeader = ["channel-details-header", "channel-details-nav-bar", "channel-details-information"];
   const panelShells = [...expressionRoots, ...expressionGrids, "xp-handle", ...channelRoots, ...detailHeader];
@@ -3278,31 +3383,25 @@
   function paintPanelSearch(anchor, box = searchBox(anchor)) {
     const clear = clearBacking();
     const nodes = descendants(box, 13, 72);
-    const input = nodes.find(n => kindOf(n) === "input" || n.accessibilityId === "search.input");
+    const input = nodes.find(n => kindOf(n) === "input" || n.accessibilityId === searchId || n.accessibilityId === "search.input");
+    const outlined = input && input.id !== box.id ? outlinedSearch(input, box.id) : null;
+    const fill = outlined && (input.accessibilityId === searchId || panelAncestor(input, expressionRoots) ||
+      input.accessibilityId === "expression.search") ? conversation.control : palette.row;
     for (const node of nodes) {
       const kind = kindOf(node);
-      const shape = node.id === box.id ? { ...roundBacking(22), background: palette.row, clip: true } : clear;
-      if (kind === "input" || node.accessibilityId === "expression.search" || node.accessibilityId === "search.input") {
-        ui.update(node.id, { ...shape, color: palette.ink, placeholderColor: palette.muted,
+      const shape = node.id === box.id ? { ...roundBacking(22), background: fill, clip: true } : clear;
+      if (node.id === outlined?.overlay.id) suppressDecoration(node);
+      else if (kind === "input" || node.id === input?.id || node.accessibilityId === "expression.search") {
+        keepPaint(node.id, { ...shape, color: palette.ink, placeholderColor: palette.muted,
           selectionColor: palette.accent });
       } else if (kind === "text") ui.update(node.id, { color: palette.muted });
       else if (kind === "image") ui.update(node.id, { tint: palette.muted });
       else if (["view", "stack", "hscroll", "scroll"].includes(kind)) {
         const chip = node.accessibilityId === "search-chip" ||
           (node.id !== box.id && input && interactive(node) && !childOf(input, node.id) && actionLabel(node));
-        ui.update(node.id, chip ? { ...roundBacking(12), background: palette.track, activeBackground: palette.pressed } : shape);
-      }
-    }
-    // The focus outline is a separate, otherwise empty drawing layer above
-    // the icon/query row. Its animation can restore the purple stroke later.
-    if (input?.accessibilityId === "search.input" && input.id !== box.id) {
-      for (let branch = input, i = 0; branch && branch.id !== box.id && i < 12; branch = parent(branch), i++) {
-        const frame = parent(branch);
-        if (!frame || frame.children.length !== 2 || frame.children[0] !== branch.id ||
-            !original(branch)?.horizontal || branch.children.length < 2) continue;
-        const overlay = ui.node(frame.children[1]);
-        if (kindOf(overlay) === "stack" && !overlay.children.length && !interactive(overlay))
-          ui.update(overlay.id, { ...clear, worklet: null, opacity: 0, activeOpacity: 0, pointerEvents: "none" });
+        if (chip) ui.update(node.id, { ...roundBacking(12), background: palette.track, activeBackground: palette.pressed });
+        else if (node.id === box.id || node.id === outlined?.frame.id) keepPaint(node.id, shape);
+        else ui.update(node.id, shape);
       }
     }
     rememberLayout("panel-search", box, 12);
@@ -3341,9 +3440,7 @@
       if (!edges.length) continue;
       if (!edges.every(n => ["stack", "view"].includes(kindOf(n)) && !interactive(n) &&
           !n.children.length && original(n)?.gradient)) break;
-      for (const edge of edges) ui.update(edge.id, {
-        ...clearBacking(), worklet: null, opacity: 0, activeOpacity: 0, pointerEvents: "none",
-      });
+      for (const edge of edges) suppressDecoration(edge);
       break;
     }
   }
@@ -3357,13 +3454,14 @@
         tabOwners.delete(n.id);
       }
       if (expressionBars.includes(n.accessibilityId)) return expressionParts(n)?.rail || n;
+      if (n.accessibilityId === "search-tabs-row" && parent(n)?.accessibilityId === "search-tabs") return parent(n);
       if (tabBars.includes(n.accessibilityId)) return n;
       if (n.accessibilityId?.startsWith(segmentMatch.prefix)) return segmentBar(n);
     }
   }
 
   function paintPanelTabs(bar, pressed, page, mode) {
-    const nodes = descendants(bar, 7, 90);
+    const nodes = descendants(bar, 11, 100);
     let tabs = nodes.filter(n => n.accessibilityId?.startsWith(segmentMatch.prefix));
     const hasSegments = tabs.length > 0;
     if (tabs.length < 2) tabs = nodes.filter(n => original(n)?.role === "tab");
@@ -3373,8 +3471,8 @@
     const same = prior?.id === bar.id;
     const own = mode?.own ? mode : same && prior.own;
     const skin = own?.colors || palette;
-    const segmented = !!own || mode === "picker" || hasSegments || expressionBars.includes(bar.accessibilityId) ||
-      (same && prior.segmented) || !!panelAncestor(bar, expressionRoots);
+    const picker = mode === "picker" || hasSegments || expressionBars.includes(bar.accessibilityId) ||
+      (same && prior.picker) || !!panelAncestor(bar, expressionRoots);
     const labels = tabs.map(actionLabel);
     const pressedIndex = pressed ? tabs.findIndex(t => t.id === pressed.id || childOf(pressed, t.id)) : -1;
     const selected = tabs.findIndex(n => original(n)?.selected ?? n.checked);
@@ -3384,34 +3482,42 @@
     let active = selected >= 0 ? selected : previous;
     if (pressedIndex >= 0) active = pressedIndex;
     else if (Number.isInteger(page) && page >= 0 && page < tabs.length) active = page;
-    else if (active < 0 && (!segmented || own)) active = 0;
+    else if (active < 0) active = 0;
     const scroll = nodes.find(n => kindOf(n) === "hscroll");
     clearTabFades(scroll || bar);
     if (tabOwners.size > 96) tabOwners.clear();
-    const owner = { id: bar.id, selected: tabs[active]?.id, segmented, own };
-    const clear = { ...plainSurface, blur: null, activeBackground: 0 };
-    ui.update(bar.id, segmented ? { ...segmentTrack(), background: own?.colors?.track ?? conversation.control } :
-      { ...clear, background: palette.canvas });
+    const owner = { id: bar.id, selected: tabs[active].id, picker, own };
+    const row = parent(tabs[0]);
+    const center = { align: "center", justify: "center", gravity: "center" };
+    ui.update(bar.id, { ...segmentTrack(), background: own?.colors?.track ?? conversation.control,
+      ...(!picker && { minHeight: 44, padding: [4, 4, 4, 4] }) });
+    // In the picker the native thumb is an entire stack with three cells
+    // behind the buttons. Page strips instead have a trailing 2dp underline.
     for (const n of nodes) {
-      if (n.id === bar.id || tabs.includes(n) || !["view", "stack"].includes(kindOf(n))) continue;
-      if (segmented && active >= 0) {
-        const underline = own && !n.children.length && original(n)?.height > 0 && original(n).height <= 3;
-        ui.update(n.id, underline ? { ...clear, opacity: 0 } : clear);
-      } else if (original(n)?.height > 0 && original(n).height <= 3 && !n.children.length) {
-        if (original(n).brandFill || original(n).fill != null) ui.update(n.id, { background: palette.accent });
-      } else if (!segmented) panelFill(n, 0);
+      if (n.id === bar.id || tabs.some(t => t.id === n.id) || !["view", "stack", "hscroll"].includes(kindOf(n))) continue;
+      const height = original(n)?.height;
+      const thumb = picker && !interactive(n) && (
+        (n.parent === row.id && kindOf(n) === "stack") ||
+        (n.parent === row.parent && n.id !== row.id && kindOf(parent(row)) === "stack")
+      );
+      const underline = !n.children.length && height > 0 && height <= 3 && !interactive(n);
+      if (thumb || underline) suppressDecoration(n);
+      else ui.update(n.id, { ...clearBacking(), ...(n.id === row.id && !picker &&
+        { align: "center", gap: 0, padding: 0, margin: 0 }) });
     }
     tabs.forEach((tab, i) => {
       tabOwners.set(tab.id, owner);
-      const on = i === active;
-      if (segmented && active >= 0) ui.update(tab.id, { ...clear, ...barRadii(22, 22),
-        background: on ? skin.accent : 0, activeBackground: palette.pressed, radius: 22 });
-      if (labels[i] && active >= 0) ui.update(labels[i].id, {
-        worklet: null, color: on ? (segmented ? skin.onAccent : skin.accent) :
-          own?.colors ? profileInk(skin.track) : palette.muted,
+      const on = i === active, inset = own ? 8 : 12;
+      keepPaint(tab.id, { ...roundBacking(22), ...center, background: on ? skin.accent : 0,
+        activeBackground: palette.pressed, ...(!picker && {
+          minHeight: 36, height: 36, margin: 0, padding: [inset, 0, inset, 0],
+        }) });
+      if (labels[i]) keepPaint(labels[i].id, {
+        worklet: null, textAlign: "center", gravity: "center", padding: 0, margin: 0,
+        color: on ? skin.onAccent : own?.colors ? profileInk(skin.track) : palette.muted,
       });
     });
-    rememberLayout(own ? "own-tabs" : segmented ? "expression-tabs" : "page-tabs", bar, 7);
+    rememberLayout(own ? "own-tabs" : picker ? "expression-tabs" : "page-tabs", bar, 10);
     return true;
   }
 
@@ -3486,7 +3592,7 @@
     const row = original(n)?.horizontal && n.children.length >= 2 &&
       !interactive(n) && children(n).filter(c => original(c)?.role === "tab").length >= 2;
     if (!row && kindOf(n) !== "hscroll") return false;
-    if (["search-pages", "channel-details-pages", profilePager, "you-tab-pages", "you-tab-pager"].includes(n.accessibilityId)) return false;
+    if (n.accessibilityId === profilePager || panelPagers.includes(n.accessibilityId)) return false;
     const items = descendants(n, 5, 44);
     if (items.filter(c => original(c)?.role === "tab").length >= 2) return true;
     // Unlabelled rails can also contain a single animated underline. Exclude
@@ -3534,7 +3640,7 @@
     if (panelSearch.includes(name)) {
       if ((name === "search.input" || name === "search-field") && paintSearchPage(node)) return;
       if (["expression.search", "expression-search", "xp-search"].includes(name) && paintExpression(node)) return;
-      return paintPanelSearch(node);
+      return paintPanelSearch(node, outlinedSearch(node)?.frame);
     }
     if (name.startsWith(segmentMatch.prefix) || tabBars.includes(name)) {
       const bar = panelBar(node);
@@ -3582,7 +3688,7 @@
     }
     // The bar and its pager are separate siblings. Match the innermost
     // column, even when neither the pager nor the tab controls have names.
-    if (!["channel-details-pages", "search-pages", "you-tab-pages", "you-tab-pager"].includes(id) &&
+    if (!panelPagers.includes(id) &&
         (id || kindOf(pages) !== "hscroll" || searchTabStrip(pages))) return;
     const bars = [...new Set(tabOwners.values())].map(o => ui.node(o.id)).filter(Boolean);
     for (let n = pages, i = 0; n && i < 5; n = parent(n), i++) {
@@ -3765,6 +3871,7 @@
     const next = colorsFor(dark);
     if (palette && activeDark === dark && Object.keys(next).every(k => next[k] === palette[k])) return;
     activeDark = dark;
+    releasePaint();
     removeSkins(true);
     if (editLayer) { editLayer.remove(); editLayer = null; }
     palette = next;
@@ -3773,7 +3880,7 @@
       header: palette.canvas,
       menu: dark ? palette.canvas : mix(palette.row, palette.canvas, 0.38),
       control: dark ? mix(palette.row, palette.accent, 0.055) : mix(palette.canvas, palette.accent, 0.065),
-      userBar: dark ? palette.row : palette.canvas,
+      userBar: palette.row,
       body: dark ? mix(palette.canvas, palette.row, 0.48) : palette.row,
       bubble: dark ? mix(palette.row, palette.accent, 0.055) : mix(palette.canvas, palette.accent, 0.045),
     };
@@ -3829,6 +3936,7 @@
     forLive({ prefix: "alert-title:" }, maybeDialog);
     forLive({ prefix: "embed:" }, styleNamedEmbed);
     forLive({ prefix: "settings-" }, settingsFromTitle);
+    for (const name of channelSettings) forLive(name, channelSettingsChrome);
     forLive({ prefix: "phoenix-" }, detailRow);
     for (const name of detailMatches) forLive(name, detailRow);
     const groups = new Set();
@@ -3857,6 +3965,7 @@
         for (const name of [...expressionRoots, ...tabBars, "search.input", "expression.search"]) forLive(name, paintPanel);
         for (const name of dockSlots) forLive(name, paintUserDock);
         refreshOwnPages();
+        for (const name of channelSettings) forLive(name, channelSettingsChrome);
         refreshPicker();
         if (lastList != null) rememberLayout("chat-viewport", parent(ui.node(lastList)));
         for (const id of seenPanels.keys()) rememberLayout("channel-pane", parent(ui.node(id)));
@@ -3864,7 +3973,7 @@
     },
     copyLayout: {
       type: "button", title: "複製介面結構",
-      onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.24", layouts: Object.fromEntries(layouts) })),
+      onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.25", layouts: Object.fromEntries(layouts) })),
     },
   });
   recordLayouts = settings.inspect === true;
@@ -3976,6 +4085,7 @@
   watch(menuMatch, styleMenu);
   watch(settingsMatch, styleSettings);
   watch({ prefix: "settings-" }, settingsFromTitle);
+  for (const name of channelSettings) watch(name, channelSettingsChrome);
   watch({ prefix: "phoenix-" }, detailRow);
   for (const name of detailMatches) watch(name, detailRow);
   for (const match of sidebarMatches) watch(match, styleSidebar);
@@ -4138,6 +4248,11 @@
       const panel = ui.node(event.node);
       if (panel?.accessibilityId === name) paintPanel(panel);
     }
+    if (channelSettings.includes(name)) {
+      const anchor = ui.node(event.node);
+      if (anchor?.accessibilityId === name) channelSettingsChrome(anchor);
+      return;
+    }
     if (name !== searchId && name !== "composer" && name !== menuRoot && !toolNames.includes(name)
         && !/^settings-.+-title$/.test(name || "")) return;
     const node = ui.node(event.node);
@@ -4224,6 +4339,7 @@
     finishDialogWatch();
     stopPickerWatch();
     tabOwners.clear();
+    releasePaint();
     clearSurfaceTags(true);
     clearProfileFace();
     for (const id of categoryInsets.keys()) restoreCategory(id);

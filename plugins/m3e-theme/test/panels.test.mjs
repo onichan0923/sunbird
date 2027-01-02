@@ -55,9 +55,9 @@ test("channel details follow paging, reused member rows and theme changes withou
   assert.equal(styles.get(pane.id).background, 0xff22171a);
   assert.equal(styles.get(header.id).background, 0xff22171a);
   assert.equal(styles.get(card.id).background, 0xff35292c);
-  assert.equal(styles.get(labels[0].id).color, 0xffefb3c5);
+  assert.equal(styles.get(labels[0].id).color, 0xff4b2733);
   events.get("pageSelect")({ node: pages.id, payload: { index: 2 } });
-  assert.equal(styles.get(labels[2].id).color, 0xffefb3c5);
+  assert.equal(styles.get(labels[2].id).color, 0xff4b2733);
   assert.equal(styles.get(labels[0].id).color, 0xffcfbfc2);
   onAppearance({ dark: false });
   assert.equal(styles.get(card.id).background, 0xfffff8f8);
@@ -143,22 +143,22 @@ for (const named of [false, true]) {
     assert.equal(styles.get(icon.id).tint, 0xffcfbfc2);
     assert.equal(styles.get(row.id).background, 0);
     assert.equal(styles.get(field.id).background, 0);
-    assert.equal(styles.get(labels[0].id).color, 0xffefb3c5);
+    assert.equal(styles.get(labels[0].id).color, 0xff4b2733);
     styles.delete(box.id);
     events.get("focus")({ node: field.id, accessibilityId: field.accessibilityId });
     assert.equal(styles.get(box.id).focusBorderColor, 0);
     assert.equal(styles.get(box.id).borderWidth, 0);
     events.get("press")({ node: tabs[2].id });
-    assert.equal(styles.get(labels[2].id).color, 0xffefb3c5);
+    assert.equal(styles.get(labels[2].id).color, 0xff4b2733);
     originals.get(tabs[0].id).selected = false;
     originals.get(tabs[3].id).selected = true;
     onSelected(tabs[3]);
     assert.equal(styles.get(labels[2].id).color, 0xffcfbfc2);
-    assert.equal(styles.get(labels[3].id).color, 0xffefb3c5);
+    assert.equal(styles.get(labels[3].id).color, 0xff4b2733);
     onAppearance({ dark: false });
     assert.equal(styles.get(screen.id).background, 0xfffae9ed);
     assert.equal(styles.get(box.id).background, 0xfffff8f8);
-    assert.equal(styles.get(labels[3].id).color, 0xff814d5f);
+    assert.equal(styles.get(labels[3].id).color, 0xffffffff);
     for (const n of [bgChat, result, thumb, role, back, filters]) assert.equal(styles.has(n.id), false);
   });
 }
@@ -255,7 +255,7 @@ test("drawer uses one round account row and a round bell inside a transparent sl
   assert.equal(styles.get(bell.id).radius, 22);
   assert.equal(styles.get(bell.id).background !== 0, true);
   onAppearance({ dark: false });
-  assert.equal(styles.get(row.id).background, 0xfffae9ed);
+  assert.equal(styles.get(row.id).background, 0xfffff8f8);
   assert.equal(styles.get(inset.id).background, 0xfffae9ed);
   for (const n of [avatar, status, label, icon, badge, count]) assert.equal(styles.has(n.id), false);
 });
@@ -276,10 +276,10 @@ test("server search finds a plain scrollable label strip but skips photo suggest
   const media = [0, 1, 2].map(i => add(photos, "view", null, { pressable: true, selected: i === 0 }));
   for (const n of media) { add(n, "text"); add(n, "image"); }
   notify(field);
-  assert.equal(styles.get(labels[1].id).color, 0xffefb3c5);
-  assert.equal(styles.get(underline.id).background, 0xffefb3c5);
+  assert.equal(styles.get(labels[1].id).color, 0xff4b2733);
+  assert.equal(styles.get(underline.id).opacity, 0);
   events.get("press")({node: tabs[2].id});
-  assert.equal(styles.get(labels[2].id).color, 0xffefb3c5);
+  assert.equal(styles.get(labels[2].id).color, 0xff4b2733);
   for (const n of media) assert.equal(styles.has(n.id), false);
 });
 
@@ -293,11 +293,11 @@ test("search page selection survives focus without a selection property", () => 
   const labels = tabs.map(n => add(n, "text"));
   const pages = add(screen, "stack", "search-pages");
   notify(field);
-  assert.equal(styles.get(labels[0].id).color, 0xffefb3c5);
+  assert.equal(styles.get(labels[0].id).color, 0xff4b2733);
   events.get("pageSelect")({ node: pages.id, payload: { index: 2 } });
   events.get("focus")({node: field.id, accessibilityId: field.accessibilityId});
   assert.equal(styles.get(labels[0].id).color, 0xffcfbfc2);
-  assert.equal(styles.get(labels[2].id).color, 0xffefb3c5);
+  assert.equal(styles.get(labels[2].id).color, 0xff4b2733);
 });
 
 for (const scoped of [false, true]) {
@@ -449,7 +449,7 @@ test("360208 drawer clears only the nested 56dp backing behind the 60dp account 
   }
   assert.equal(styles.get(row.id).radius, 30);
   onAppearance({dark:false});
-  assert.equal(styles.get(row.id).background, 0xfffae9ed);
+  assert.equal(styles.get(row.id).background, 0xfffff8f8);
   assert.equal(styles.get(bell.id).radius, 22);
   for (const n of [label, info, mat, image, status, ring, icon, badge, count]) assert.equal(styles.has(n.id), false);
 });
@@ -467,7 +467,7 @@ function tabFixture(add, column) {
 }
 
 for (const channel of [false,true]) {
-  test("a tab strip clears its adjacent grey fade but keeps its underline and photos, details="+channel, () => {
+  test("a scrollable pill strip hides its fade and underline without affecting photos, details="+channel, () => {
     const { root, add, notify, styles, events, onAppearance } = createChat();
     const page = add(root, "view", channel ? "channel.details" : "search-root", stock);
     let frame=page;
@@ -485,19 +485,19 @@ for (const channel of [false,true]) {
     assert.equal(styles.get(fade.id).opacity, 0);
     assert.equal(styles.get(fade.id).gradient, null);
     assert.equal(styles.get(bar.id).scrollFade.length, 0);
-    assert.equal(styles.get(indicator.id).background, 0xffefb3c5);
-    assert.equal(styles.get(indicator.id).worklet, undefined);
-    assert.equal(styles.get(labels[0].id).color, 0xffefb3c5);
+    assert.equal(styles.get(indicator.id).opacity, 0);
+    assert.equal(styles.get(indicator.id).worklet, null);
+    assert.equal(styles.get(labels[0].id).color, 0xff4b2733);
     assert.equal(styles.get(labels[0].id).worklet, null);
     events.get("press")({node:buttons[1].id});
-    assert.equal(styles.get(labels[1].id).color, 0xffefb3c5);
+    assert.equal(styles.get(labels[1].id).color, 0xff4b2733);
     events.get("pageSelect")({node:pages.id,payload:{index:3}});
-    assert.equal(styles.get(labels[3].id).color, 0xffefb3c5);
+    assert.equal(styles.get(labels[3].id).color, 0xff4b2733);
     styles.delete(fade.id);
     events.get("scrollSettle")({node:bar.id});
     assert.equal(styles.get(fade.id).opacity, 0);
     onAppearance({dark:false});
-    assert.equal(styles.get(labels[3].id).color, 0xff814d5f);
+    assert.equal(styles.get(labels[3].id).color, 0xffffffff);
     for (const n of [image,photoFade]) assert.equal(styles.has(n.id),false);
   });
 }
@@ -606,4 +606,179 @@ test("personal profile keeps a custom palette and clears a separate edit backing
   assert.equal(styles.get(buttons[1].id).background,0xffbcfcd0);
   assert.equal(styles.get(labels[1].id).color,0xff000000);
   for (const n of [frame,identity,body,gallery]) assert.equal(styles.has(n.id),false);
+});
+
+function outlinedField(add, parent, name) {
+  const frame = add(parent, "view", null, stock);
+  const row = add(frame, "view", null, {horizontal:true});
+  add(add(row, "view", null, {horizontal:true}), "image", null, {height:16});
+  const input = add(add(row, "view"), "input", name);
+  const clear = add(row, "stack", null, {pressable:true});
+  const ring = add(frame, "stack");
+  return {frame, input, clear, ring};
+}
+
+test("the deep expression rail and focused search keep one rounded surface through redraws", () => {
+  const {root, add, notify, styles, events, redraw, onAppearance, held, unload} = createChat();
+  const sheet = add(root, "view", "xp-sheet", stock);
+  const frame = add(sheet, "view");
+  const grip = add(frame, "view", null, {horizontal:true, pressable:true, height:20});
+  add(grip, "view", null, {height:4});
+  add(frame, "stack", "xp-content");
+  const body = add(frame, "view");
+  const rail = add(body, "view");
+  const scroller = add(add(rail, "view"), "hscroll");
+  const lane = add(add(scroller, "stack"), "view", null, {horizontal:true});
+  const row = add(lane, "view", null, {horizontal:true});
+  const thumb = add(row, "stack");
+  const cells = add(thumb, "view", null, {horizontal:true});
+  const tabs = [0,1,2].map(i => {
+    add(cells, "view", null, stock);
+    return add(row, "view", "xp-tabs-control:segment:"+i, {horizontal:true, pressable:true});
+  });
+  const labels = tabs.map(t => add(add(t, "view"), "text"));
+  const box = add(body, "view", null, {horizontal:true});
+  const wrapper = add(add(box, "view"), "view", null, {horizontal:true});
+  const {input, clear, ring} = outlinedField(add, add(wrapper, "view", null, {horizontal:true}), "expression.search");
+  add(add(body, "stack"), "view", "xp.grid");
+  add(body, "view", null, stock);
+  notify(sheet);
+  events.get("press")({node:tabs[1].id});
+  for (const dark of [true, false, true]) {
+    onAppearance({dark});
+    events.get("focus")({node:input.id, accessibilityId:input.accessibilityId});
+    redraw(thumb, {opacity:1});
+    redraw(ring, {opacity:1, worklet:1});
+    redraw(tabs[1], {radius:6, background:0xff5865f2});
+    assert.equal(styles.get(thumb.id).opacity, 0);
+    assert.equal(styles.get(ring.id).opacity, 0);
+    assert.equal(styles.get(ring.id).worklet, null);
+    assert.equal(styles.get(clear.id).pointerEvents, undefined);
+    assert.equal(styles.get(tabs[1].id).radius, 22);
+    assert.equal(styles.get(tabs[1].id).background, dark ? 0xffefb3c5 : 0xff814d5f);
+    assert.equal(styles.get(labels[1].id).color, dark ? 0xff4b2733 : 0xffffffff);
+    assert.equal(styles.get(box.id).background, styles.get(rail.id).background);
+    assert.equal(styles.get(box.id).radius, 22);
+    assert.equal(styles.get(input.id).background, 0);
+  }
+  unload();
+  assert.equal(held.size, 0);
+});
+
+test("settings search suppresses the focus layer, preserving the clear target and divider", () => {
+  const {root, add, notify, events, styles, redraw, onAppearance} = createChat();
+  const host = add(add(root, "view"), "stack");
+  const {frame, input, clear, ring} = outlinedField(add, add(host, "view", null, {horizontal:true}), "user_settings_search_input");
+  const divider = add(host, "stack", null, {height:1});
+  add(divider, "text");
+  notify(input);
+  for (const dark of [false,true]) {
+    onAppearance({dark});
+    events.get("focus")({node:input.id, accessibilityId:input.accessibilityId});
+    redraw(ring, {opacity:1, focusBorderColor:0xff5865f2});
+    redraw(frame, {borderWidth:1, radius:8});
+    assert.equal(styles.get(frame.id).radius, 22);
+    assert.equal(styles.get(frame.id).borderWidth, 0);
+    assert.equal(styles.get(ring.id).opacity, 0);
+    assert.equal(styles.get(ring.id).focusBorderColor, 0);
+    assert.equal(styles.get(input.id).selectionColor, dark ? 0xffefb3c5 : 0xff814d5f);
+    assert.equal(styles.get(clear.id).opacity, undefined);
+    assert.equal(styles.has(divider.id), false);
+  }
+});
+
+test("channel form matches the canvas above the scroll view without changing the save state", () => {
+  const {root, add, notify, styles, onAppearance} = createChat();
+  const screen = add(root, "stack", "channel-settings", stock);
+  const scroll = add(add(screen, "view"), "scroll");
+  const name = add(add(scroll, "view"), "input", "channel.settings.name");
+  const header = add(screen, "view", null, stock);
+  const row = add(header, "view", null, {horizontal:true, opaque:true, fill:0xffffffff});
+  const back = add(row, "view", "nav.back", {pressable:true});
+  add(back, "image");
+  const title = add(row, "text");
+  const save = add(row, "text", null, {pressable:true});
+  const other = add(root, "view", "nav.back");
+  notify(name);
+  assert.equal(styles.get(header.id).background, 0xff22171a);
+  onAppearance({dark:false});
+  assert.equal(styles.get(header.id).background, 0xfffae9ed);
+  assert.equal(styles.get(row.id).background, 0);
+  for (const n of [other, name, back, title, save]) assert.equal(styles.has(n.id), false);
+});
+
+test("the personal shortcut fade is independent of the banner, edit button and centred profile tabs", () => {
+  const {root, add, notify, styles, onAppearance, redraw, events} = createChat();
+  const frame = add(root, "stack", "you-frame-root", stock);
+  const scroll = add(frame, "scroll", "you-scroll", stock);
+  const column = add(add(scroll, "stack"), "view");
+  const banner = add(column, "stack", null, stock);
+  for (let i=0; i<5; i++) add(banner, "stack", null, stock);
+  const body = add(column, "view");
+  add(body, "view");
+  const edit = add(add(body, "stack"), "view", null, {horizontal:true, pressable:true, opaque:true});
+  const label = add(edit, "view", null, {horizontal:true});
+  const pencil = add(label, "image");
+  const caption = add(label, "text");
+  const bar = add(add(add(add(body,"view"),"stack"),"view"),"hscroll");
+  const rail = add(bar, "view", null, {horizontal:true});
+  const tabs = [0,1,2].map(() => add(rail, "view", null, {horizontal:true, pressable:true}));
+  const labels = tabs.map(n => add(n, "text"));
+  const indicator = add(rail, "stack", null, {height:2, ...stock});
+  const pager = add(add(body, "view"), "hscroll", "you-tab-pages");
+  const card = add(add(add(pager, "view"), "view"), "view", null, {...stock, topLeft:12});
+  add(card, "text");
+  const nav = add(frame, "view", "you-nav", {horizontal:true, gradient:true, gradientColors:[0xff111111,0xffeeeeee]});
+  const holder = add(nav, "view", "you-bar", {horizontal:true, pressable:true, ...stock});
+  add(holder, "view");
+  const actions = add(add(holder, "view"), "view", null, {horizontal:true});
+  const dots = [0,1,2,3].map(() => {
+    const action = add(actions, "view", null, {pressable:true});
+    const badge = add(action, "stack");
+    add(add(badge, "view"), "image");
+    add(action, "text");
+    return add(badge, "stack", null, {height:8, fill:0xffff0000});
+  });
+  add(holder, "view");
+  add(frame, "view");
+  notify(scroll);
+  events.get("pageSettle")({node:pager.id,payload:{index:2}});
+  onAppearance({dark:false});
+  redraw(edit, {background:0xff5865f2, blur:{fallback:0xff5865f2}});
+  redraw(caption, {color:0xff000000});
+  assert.equal(styles.get(edit.id).background, 0xff814d5f);
+  assert.equal(styles.get(edit.id).blur.fallback, 0xff814d5f);
+  assert.equal(styles.get(caption.id).color, 0xffffffff);
+  assert.equal(styles.get(pencil.id).tint, 0xffffffff);
+  assert.equal(styles.get(scroll.id).background, 0xfffae9ed);
+  assert.equal(styles.get(card.id).background, 0xfffff8f8);
+  assert.equal(styles.get(holder.id).background, 0xfffff8f8);
+  assert.equal(styles.get(tabs[2].id).background, 0xff814d5f);
+  assert.equal(styles.get(tabs[2].id).align, "center");
+  assert.equal(styles.get(labels[2].id).gravity, "center");
+  assert.equal(styles.get(indicator.id).opacity, 0);
+  for (const n of [banner, ...dots]) assert.equal(styles.has(n.id), false);
+});
+
+test("other named tab bars use the same pill on press and pager changes", () => {
+  const {root, add, notify, events, styles, redraw} = createChat();
+  for (const name of ["members-tabs", "profile-edit-tab-bar", "profile-refresh-tab-bar", "nitro-home-tabs-bar"]) {
+    const screen = add(root, "view");
+    const bar = add(screen, "hscroll", name);
+    const row = add(bar, "view", null, {horizontal:true});
+    const tabs = [0,1,2].map(() => add(row, "view", null, {horizontal:true, pressable:true}));
+    const labels = tabs.map(t => add(t, "text"));
+    const line = add(row, "stack", null, {...stock, height:2});
+    const pages = add(screen, "hscroll", name.startsWith("profile-") ? name.replace("-tab-bar", "-pages") : null);
+    notify(bar);
+    events.get("press")({node:tabs[1].id});
+    assert.equal(styles.get(tabs[1].id).background, 0xffefb3c5);
+    assert.equal(styles.get(tabs[0].id).background, 0);
+    events.get("pageSelect")({node:pages.id, payload:{index:2}});
+    redraw(line, {opacity:1});
+    assert.equal(styles.get(line.id).opacity, 0);
+    assert.equal(styles.get(tabs[2].id).radius, 22);
+    assert.equal(styles.get(tabs[2].id).background, 0xffefb3c5);
+    assert.equal(styles.get(labels[2].id).color, 0xff4b2733);
+  }
 });

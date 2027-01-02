@@ -5,6 +5,12 @@ const theme = readFileSync(new URL("../src/theme.js", import.meta.url), "utf8");
 
 export function createChat() {
   const nodes = new Map(), originals = new Map(), styles = new Map();
+  const held = new Map();
+  function redraw(node, props) {
+    const overrides = held.get(node.id);
+    for (const key of Object.keys(props)) if (overrides && key in overrides) props[key] = overrides[key];
+    ui.update(node.id, props);
+  }
   const watches = [], events = new Map(), tags = new Map();
   let unload, onAppearance, onSelected;
   function add(parent, kind, accessibilityId = null, props = {}) {
@@ -39,6 +45,11 @@ export function createChat() {
       return null;
     },
     update(id, props) { styles.set(id, { ...styles.get(id), ...structuredClone(props) }); },
+    holdProps(id, props) {
+      ui.update(id, props);
+      held.set(id, props);
+      return () => held.delete(id);
+    },
     patchProps: () => () => {},
     onSelected(fn) { onSelected = fn; return () => {}; },
     onNode(match, fn) { watches.push([match, fn]); return () => {}; },
@@ -57,5 +68,5 @@ export function createChat() {
   function notify(n) {
     for (const [match, fn] of watches) if (matches(n, match)) fn(n);
   }
-  return { root, box, header, author, add, notify, events, styles, unload, nodes, tags, originals, onAppearance, onSelected };
+  return { root, held, redraw, box, header, author, add, notify, events, styles, unload, nodes, tags, originals, onAppearance, onSelected };
 }
