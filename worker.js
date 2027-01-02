@@ -1,4 +1,4 @@
-import init,{Build} from './vendor/patcher_web.js?v=0.9.0-r9';
+import init,{Build} from './vendor/patcher_web.js?v=0.9.0-r10';
 import {addNameFonts} from './name-fonts.js?v=0.4.1';
 
 const tracker='https://tracker.vendetta.rocks/tracker/download/';
@@ -61,7 +61,7 @@ async function input(build,r){
 onmessage=async({data:r})=>{
   let build;
   try{
-    const specs=await (await get('./loaders.json?v=0.9.0-r9')).json();
+    const specs=await (await get('./loaders.json?v=0.9.0-r10')).json();
     await init({module_or_path:await unpack(specs.wasm)});
     build=new Build();
     await input(build,r);
@@ -69,7 +69,7 @@ onmessage=async({data:r})=>{
     build.addLibrary('libplm.so',await unpack(specs[r.abi]));
     build.addLibrary('libshadowhook_nothing.so',new Uint8Array(await (await get('./vendor/shadow-'+r.abi+'.so?v=0.9.0-r1')).arrayBuffer()));
     if(r.theme || r.recover){
-      const source=await (await get('./m3e-theme.js?v=0.11.28')).text();
+      const source=await (await get('./m3e-theme.js?v=0.11.29')).text();
       if(!/^\/\/ @permissions hooks\r?$/m.test(source))throw new Error('M3E 插件缺少 Hooks 權限宣告，請重新整理後再試。');
       // The runtime reads this line from the APK before looking up installed
       // JS. The token belongs to this APK so reopening it respects later choices.
