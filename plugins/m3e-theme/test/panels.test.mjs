@@ -855,3 +855,158 @@ test("picker keeps larger native gaps and credits existing tab margins", () => {
   notify(sheet);
   assert.equal(styles.get(box.id).margin.join(), "4,10,4,5");
 });
+
+function messageFixture() {
+  const chat = createChat();
+  const {add, box, notify, nodes, styles} = chat;
+  const line = nodes.get(box.parent);
+  const row = nodes.get(line.parent);
+  row.accessibilityId = "message-row";
+  const plate = add(row, "stack", "gutter");
+  row.children.reverse();
+  const content = add(box, "view", "message.content:1");
+  add(content, "text");
+  const otherRow = add(nodes.get(row.list), "view", "message-row");
+  otherRow.list = row.list;
+  const otherLine = add(otherRow, "view", null, {horizontal:true});
+  add(otherLine, "view");
+  const otherBox = add(otherLine, "view");
+  const other = add(otherBox, "view", "message.content:2");
+  add(other, "text");
+  notify(other);
+  notify(content);
+  return {...chat, row, plate, content, otherBox, normal:styles.get(box.id).background};
+}
+
+function addSwipe({add,row}) {
+  add(add(row, "stack"), "stack");
+  const field = add(row, "swipeFill");
+  const icons = add(add(row, "stack"), "stack");
+  const circles = add(add(icons, "stack"), "stack");
+  const resource = (parent, name) => {
+    const n = add(parent, "image");
+    n.uri = "res://" + name;
+    return n;
+  };
+  const disk = resource(circles, "ic_circle_fill");
+  const second = resource(circles, "ic_circle_fill");
+  const arrow = resource(icons, "ic_swipe_reply");
+  const pencil = resource(icons, "ic_mana_pencil");
+  return {field,disk,second,arrow,pencil};
+}
+
+function openContext({add, root, notify}, mode) {
+  const dock = add(root, "view");
+  const lane = add(dock, "view", null, {horizontal:true});
+  add(add(lane, "view"), "text");
+  const trailing = add(lane, "view", null, {horizontal:true});
+  if (mode === "reply") {
+    add(trailing, "view", "composer.reply_mention", {pressable:true});
+    add(trailing, "view");
+  }
+  const cancel = add(trailing, "view", "composer.context.cancel", {pressable:true});
+  add(cancel, "image");
+  const bar = add(dock, "view", null, {horizontal:true});
+  add(add(bar, "stack", "composer.attachments", {pressable:true}), "image");
+  const input = add(bar, "input", "composer");
+  notify(cancel);
+  notify(input);
+  return cancel;
+}
+
+test("a delayed swipe tints the two circle images and both glyphs before release", () => {
+  const chat = messageFixture();
+  const {row, add, box, events, styles, pending, redraw, onAppearance, unload, held} = chat;
+  const media = add(add(box, "stack"), "image");
+  media.uri = "res://ic_circle_fill";
+  events.get("rowPressDown")({node:row.list, messageId:"1"});
+  const {field,disk,second,arrow,pencil} = addSwipe(chat);
+  pending.shift()();
+  assert.equal(styles.get(field.id).color, 0xffefb3c5);
+  redraw(disk, {tint:0xff5865f2});
+  for (const n of [disk, second]) assert.equal(styles.get(n.id).tint, 0xff4b2733);
+  for (const n of [arrow, pencil]) {
+    assert.equal(styles.get(n.id).tint, 0xffefb3c5);
+    assert.equal(styles.get(n.id).worklet, undefined);
+  }
+  assert.equal(styles.has(media.id), false);
+  assert.equal(styles.get(box.id).background, chat.normal);
+  onAppearance({dark:false});
+  assert.equal(styles.get(disk.id).tint, 0xffffffff);
+  assert.equal(styles.get(arrow.id).tint, 0xff814d5f);
+  assert.equal(styles.has(media.id), false);
+  unload();
+  assert.equal(held.size, 0);
+});
+
+for (const mode of ["edit", "reply", "swipe", "press"]) {
+  test(mode + " keeps the highlight inside the target bubble and releases it on cancel", () => {
+    const chat = messageFixture();
+    const {events, row, plate, box, styles, redraw, otherBox, originals, held, notify, content, onAppearance} = chat;
+    if (mode === "press" || mode === "swipe") {
+      events.get(mode === "press" ? "rowPressDown" : "rowSwipe")({node:row.list, messageId:"1"});
+    } else {
+      events.get("rowLongPress")({node:row.list, messageId:"1"});
+      events.get("press")({node:0, accessibilityId:"message.actions." + mode});
+    }
+    originals.get(plate.id).background = 0xff342945;
+    const cancel = openContext(chat, mode === "edit" ? "edit" : "reply");
+    redraw(row, {bg:0x405865f2});
+    redraw(plate, {background:0xff342945});
+    assert.equal(styles.get(plate.id).background, 0);
+    assert.equal(styles.get(row.id).bg, 0);
+    assert.equal(styles.get(box.id).background, 0xff49373e);
+    assert.equal(styles.get(otherBox.id).background, chat.normal);
+    notify(content);
+    assert.equal(styles.get(box.id).background, 0xff49373e);
+    onAppearance({dark:false});
+    assert.equal(styles.get(box.id).background, 0xffefdee3);
+    events.get("press")({node:cancel.id, accessibilityId:cancel.accessibilityId});
+    assert.equal(styles.get(box.id).background, styles.get(otherBox.id).background);
+    assert.equal(held.has(plate.id), false);
+    assert.equal(held.has(row.id), false);
+    assert.equal(styles.get(plate.id).background, 0);
+  });
+}
+
+test("a cancelled swipe never selects a row or recolours a recycled image", () => {
+  const chat = messageFixture();
+  const {row, box, pending, content, styles, events} = chat;
+  events.get("rowPressDown")({node:row.list,messageId:"1"});
+  const {disk} = addSwipe(chat);
+  content.accessibilityId = "message.content:3";
+  pending.shift()();
+  assert.equal(styles.has(disk.id), false);
+  assert.equal(styles.get(box.id).background, chat.normal);
+});
+
+test("submitting an edit restores the original mention bubble and not the row stripe", () => {
+  const chat = messageFixture();
+  const {row, plate, box, originals, events, notify, content, styles, held} = chat;
+  originals.get(plate.id).background = 0x30ffaa33;
+  notify(content);
+  const mentioned = styles.get(box.id).background;
+  assert.equal(mentioned === chat.normal, false);
+  events.get("press")({node:0, messageId:"1", accessibilityId:"message.actions.edit"});
+  openContext(chat, "edit");
+  assert.equal(styles.get(box.id).background, 0xff49373e);
+  events.get("submit")({accessibilityId:"composer"});
+  assert.equal(styles.get(box.id).background, mentioned);
+  assert.equal(styles.get(plate.id).background, 0);
+  assert.equal(held.has(plate.id), false);
+  assert.equal(held.has(row.id), false);
+});
+
+test("recycling a selected row releases both backing layers", () => {
+  const chat = messageFixture();
+  const {row, plate, box, author, content, events, styles, held, notify} = chat;
+  events.get("rowSwipe")({node:row.list, messageId:"1"});
+  openContext(chat, "reply");
+  assert.equal(styles.get(box.id).background, 0xff49373e);
+  content.accessibilityId = "message.content:3";
+  author.accessibilityId = "message.author:3";
+  notify(content);
+  assert.equal(held.has(row.id), false);
+  assert.equal(held.has(plate.id), false);
+  assert.equal(styles.get(box.id).background, chat.normal);
+});

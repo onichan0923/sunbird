@@ -5,7 +5,7 @@ const theme = readFileSync(new URL("../src/theme.js", import.meta.url), "utf8");
 
 export function createChat() {
   const nodes = new Map(), originals = new Map(), styles = new Map();
-  const held = new Map(), mounts = new Set();
+  const held = new Map(), mounts = new Set(), pending = [];
   function redraw(node, props) {
     const overrides = held.get(node.id);
     for (const key of Object.keys(props)) if (overrides && key in overrides) props[key] = overrides[key];
@@ -59,7 +59,7 @@ export function createChat() {
     onNode(match, fn) { watches.push([match, fn]); return () => {}; },
     onEvent(name, fn) { events.set(name, fn); return () => {}; },
   };
-  runInNewContext(theme, { phoenix: { ui, appearance: { get: () => ({ dark: true }),
+  runInNewContext(theme, { phoenix: { ui, sleep: () => ({ then(fn) { pending.push(fn); } }), appearance: { get: () => ({ dark: true }),
     onChange(fn) { onAppearance = fn; return () => {}; } }, settings: { define: () => ({}) },
     onUnload(fn) { unload = fn; } } });
   const row = add(list, "view");
@@ -72,5 +72,5 @@ export function createChat() {
   function notify(n) {
     for (const [match, fn] of watches) if (matches(n, match)) fn(n);
   }
-  return { root, held, redraw, mounts, box, header, author, add, notify, events, styles, unload, nodes, tags, originals, onAppearance, onSelected };
+  return { root, held, redraw, mounts, pending, box, header, author, add, notify, events, styles, unload, nodes, tags, originals, onAppearance, onSelected };
 }
