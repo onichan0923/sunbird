@@ -1084,3 +1084,48 @@ test("multiple candidate rows and a late callback after cancel never guess a tar
   assert.equal(styles.get(box.id).background, chat.normal);
   assert.equal([...mounts].some(m => m.parent === row.id || m.parent === other.id), false);
 });
+
+test("Android themes the selected column through a late redraw without covering the swipe field", () => {
+  const chat = messageFixture({androidReplyPaint:true, androidReplySurfaces:true});
+  const {row,box,otherBox,events,styles,redraw,mounts,tags,held,unload} = chat;
+  const {field} = addSwipe(chat);
+  assert.equal(tags.get(box.id), "sunbird.m3e/message/normal/2/" + chat.normal.toString(16));
+  events.get("rowSwipe")({node:row.list,messageId:"1"});
+  const cancel = openContext(chat, "reply");
+  assert.equal(tags.get(box.id), "sunbird.m3e/message/selected/2/" + chat.normal.toString(16));
+  assert.equal(tags.get(otherBox.id), "sunbird.m3e/message/normal/2/" + chat.normal.toString(16));
+  assert.equal([...mounts].some(m => m.parent === row.id), false);
+  assert.equal(held.has(field.id), false);
+  redraw(box, {background:0xff342945, bg:0x405865f2});
+  assert.equal(styles.get(box.id).background, 0xff49373e);
+  assert.equal(styles.get(box.id).bg, 0);
+  events.get("press")({node:cancel.id,accessibilityId:cancel.accessibilityId});
+  assert.equal(held.has(box.id), false);
+  assert.equal(tags.get(box.id), "sunbird.m3e/message/normal/2/" + chat.normal.toString(16));
+  assert.equal(styles.get(box.id).background, chat.normal);
+  unload();
+  assert.equal(tags.has(box.id), false);
+});
+
+test("a renamed list row with a violet column is found without any swipe event", () => {
+  const chat = messageFixture({androidReplyPaint:true, androidReplySurfaces:true});
+  const {row,box,otherBox,styles,originals,tags,events} = chat;
+  row.accessibilityId = "other-host-row";
+  originals.get(box.id).background = 0xff342945;
+  openContext(chat, "edit");
+  assert.equal(styles.get(box.id).background, 0xff49373e);
+  assert.equal(tags.get(box.id), "sunbird.m3e/message/selected/2/" + chat.normal.toString(16));
+  assert.equal(styles.get(otherBox.id).background, chat.normal);
+  events.get("submit")({accessibilityId:"composer"});
+  assert.equal(styles.get(box.id).background, chat.normal);
+});
+
+test("legacy Android keeps the original accent through a neutral swipe field redraw", () => {
+  const chat = messageFixture();
+  const {row,events,styles,pending,redraw} = chat;
+  events.get("rowPressDown")({node:row.list, messageId:"1"});
+  const {field} = addSwipe(chat);
+  pending.shift()();
+  redraw(field, {color:0xff19171d});
+  assert.equal(styles.get(field.id).color,0xffefb3c5);
+});

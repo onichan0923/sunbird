@@ -3,7 +3,7 @@ import { runInNewContext } from "node:vm";
 
 const theme = readFileSync(new URL("../src/theme.js", import.meta.url), "utf8");
 
-export function createChat({ androidReplyPaint = false } = {}) {
+export function createChat({ androidReplyPaint = false, androidReplySurfaces = false } = {}) {
   const nodes = new Map(), originals = new Map(), styles = new Map();
   const held = new Map(), mounts = new Set(), pending = [];
   function redraw(node, props) {
@@ -26,7 +26,7 @@ export function createChat({ androidReplyPaint = false } = {}) {
     node.accessibilityId != null && node.accessibilityId.startsWith(match.prefix);
   const root = add(null, "stack"), list = add(root, "list");
   const ui = {
-    androidControlSurfaces: true, androidUploadInsets: true, androidReplyPaint,
+    androidControlSurfaces: true, androidUploadInsets: true, androidReplyPaint, androidReplySurfaces,
     mount(parent, child, options) {
       const entry = {parent, child, before: options?.before};
       mounts.add(entry);

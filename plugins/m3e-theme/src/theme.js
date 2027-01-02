@@ -2382,7 +2382,8 @@
     const layers = children(host);
     const field = layers.find(n => kindOf(n) === "swipeFill");
     if (!field) return false;
-    ui.update(field.id, { color: palette.accent });
+    // Older loaders don't map neutral SwipeFill updates at all.
+    if (!ui.androidReplySurfaces) keepPaint(field.id, { color: palette.accent });
     // The native palette drops only the animated tint channel. A prop
     // hold cannot win against the Android motion driver on the next frame.
     if (ui.androidReplyPaint) return true;
@@ -2495,8 +2496,11 @@
     for (const [box, entry] of bubbles) {
       if (lastList != null && entry.list !== lastList) continue;
       const row = ui.node(entry.row);
-      if (!row || row.accessibilityId !== "message-row") continue;
+      if (!row) continue;
       const { wash, swipe } = selectionLayers(row);
+      // A media-only row can carry the selection directly on its column.
+      const column = ui.node(box);
+      if (column) wash.push(column);
       const highlighted = wash.some(n => {
         const shape = original(n);
         return replyWash(shape?.background) || replyWash(shape?.bg);
@@ -2510,11 +2514,25 @@
     return matches.length === 1 ? matches[0] : null;
   }
 
+  function tagMessage(box, row, selected) {
+    if (!ui.androidReplySurfaces || !shellNode(box) || !box.children.length) return;
+    let levels = 0, branch = box;
+    while (branch && branch.id !== row.id && levels < 10) {
+      branch = parent(branch);
+      levels++;
+    }
+    if (branch?.id === row.id && levels) {
+      const base = (conversation.bubble >>> 0).toString(16);
+      markSurface(box, "message/" + (selected ? "selected/" : "normal/") + levels + "/" + base, box.children[0]);
+    }
+  }
+
   function paintReplyRow(row, box, message) {
     if (!row || !box) return;
     const target = editingMessage || replyTarget;
     const active = activeCancel != null && ui.node(activeCancel)?.accessibilityId === contextCancel;
     const selected = active && target === message;
+    tagMessage(box, row, selected);
     const fills = new Map();
     function inspect(node) {
       const shape = original(node);
@@ -2544,7 +2562,7 @@
       // Insert above the gutter, immediately below the content (including
       // the avatar). No layout, pointer or accessibility ownership.
       const face = replyFaces.get(box.id);
-      if (ui.mount && (!face || face.parent !== row.id || face.before !== content.id ||
+      if (!ui.androidReplySurfaces && ui.mount && (!face || face.parent !== row.id || face.before !== content.id ||
           (face.remove.isMounted && !face.remove.isMounted()))) {
         face?.remove();
         const remove = ui.mount(row.id, switchFace({ width:"fill", height:"fill",
@@ -2552,8 +2570,11 @@
         replyFaces.set(box.id, { parent:row.id, before:content.id, remove });
       }
     }
+    // Phoenix can post a second paint directly on the content after the
+    // reply bar is already visible. Keep the pressed colour on that layer.
+    fills.set(box.id, box);
     for (const n of fills.values()) {
-      const props = { background: 0, bg: 0 };
+      const props = { background: n.id === box.id ? palette.pressed : 0, bg: 0 };
       if (replyPaints.has(n.id)) {
         ui.update(n.id, props);
         continue;
@@ -2563,7 +2584,6 @@
       replyPaints.set(n.id, { box: box.id, parent: n.parent, aid: n.accessibilityId, remove });
     }
     owner.replyHighlighted = true;
-    ui.update(box.id, { background: palette.pressed });
   }
 
   function refreshReplyRows() {
@@ -2578,7 +2598,7 @@
   }
 
   function enterContext(cancel) {
-    if (recordLayouts) layouts.set("reply-driver", ui.androidReplyPaint ? "native" : "props");
+    if (recordLayouts) layouts.set("reply-driver", ui.androidReplySurfaces ? "android" : ui.androidReplyPaint ? "native" : "props");
     const token = ++contextGeneration;
     if (!editingMessage && pressedRow && Date.now() - pressedRow.time <= 4000) {
       if (replyTarget && replyTarget !== pressedRow.message) clearHighlight();
@@ -2606,7 +2626,10 @@
   function clearHighlight() {
     clearReplyPaint();
     for (const [id, entry] of bubbles) {
-      if (entry.replyHighlighted && liveBubble(id, entry)) ui.update(id, { background: entry.replyBase });
+      if (entry.replyHighlighted && liveBubble(id, entry)) {
+        tagMessage(ui.node(id), ui.node(entry.row), false);
+        ui.update(id, { background: entry.replyBase, bg: 0 });
+      }
       entry.replyHighlighted = false;
     }
   }
@@ -2984,6 +3007,11 @@
 
   function releaseBubble(boxId) {
     const owner = bubbles.get(boxId);
+    const tag = surfaceTags.get(boxId);
+    if (tag?.tag.startsWith("message/")) {
+      tag.remove();
+      surfaceTags.delete(boxId);
+    }
     if (owner?.replyHighlighted) clearReplyPaint(boxId);
     restoreContentInsets(owner?.insets);
     const active = rowBoxes.get(owner?.row);
@@ -4124,7 +4152,7 @@
     },
     copyLayout: {
       type: "button", title: "複製介面結構",
-      onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.28", layouts: Object.fromEntries(layouts) })),
+      onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.29", layouts: Object.fromEntries(layouts) })),
     },
   });
   recordLayouts = settings.inspect === true;
