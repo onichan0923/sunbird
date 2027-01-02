@@ -1,7 +1,7 @@
 Sunbird Android 系統外觀測試版
 Android 執行檔原始碼  https://github.com/onichan0923/sunbird/commit/fc1ebe6896f978a8200d1eb744e42a62fba75a8a
 Manual Updates 1.0.0  https://github.com/onichan0923/sunbird/tree/fc1ebe6896f978a8200d1eb744e42a62fba75a8a/plugins/manual-updates
-M3E 主題 0.11.25  https://github.com/onichan0923/sunbird/tree/839adcb9765acf319f8376f79d7d58911a9a9e3e/plugins/m3e-theme
+M3E 主題 0.11.26  https://github.com/onichan0923/sunbird/tree/e0648f6f4619ead005dda08be3efe5dd16c38fa7/plugins/m3e-theme
 M3E Rounded 圖標包 1.0.0  https://github.com/onichan0923/sunbird/tree/gh-pages/icons/m3e
 Material Symbols Rounded  Google · Apache 2.0  https://onichan0923.github.io/sunbird/icons/m3e/LICENSE.txt
 Font Changer  https://github.com/sunbird-tools/sunbird/tree/v0.9.0/plugins/font-changer

@@ -1,5 +1,5 @@
 // @description Material 3 Expressive theme with Android system appearance and dynamic color.
-// @version 0.11.25
+// @version 0.11.26
 // @author onichan0923
 // @enabled false
 // @permissions hooks
@@ -1156,8 +1156,15 @@
       if (edit) {
         const skin = colors || palette;
         if (edit.backing) ui.update(edit.backing.id, clearBacking());
-        if (!colors) primaryAction(edit.node, actionLabel(edit.node), 22);
-        paintButton(edit.node, skin.accent, skin.onAccent, null, keepPaint, roundBacking(22));
+        paintButton(
+          edit.node,
+          skin.accent,
+          skin.onAccent,
+          null,
+          keepPaint,
+          { ...roundBacking(22), worklet: null, activeOpacity: 0.84 }
+        );
+        profileButtonFace("own", edit.node, actionLabel(edit.node), skin.accent, 22);
       }
       if (bar) paintPanelTabs(bar, null, void 0, { own: true, colors });
       rememberLayout("own-profile", frame, 10);
@@ -1181,7 +1188,7 @@
       if (profileViewport?.id !== pager.id || profileViewport.parent !== pager.parent) return "fill";
       return Math.max(1, profileViewport.width + horizontalInsets(pager, parts.column) - horizontalInsets(parts.rail, parts.column));
     }
-    let profileFace = null;
+    const profileFaces = /* @__PURE__ */ new Map();
     function profileTabs(pager) {
       const frame = parent(pager), column = parent(frame);
       if (!frame || !column) return null;
@@ -1301,24 +1308,28 @@
         }
       }
     }
-    function clearProfileFace() {
-      if (profileFace) profileFace.remove();
-      profileFace = null;
+    function clearProfileFace(slot = "sheet") {
+      profileFaces.get(slot)?.remove();
+      profileFaces.delete(slot);
+    }
+    function profileButtonFace(slot, button, label, color, radius) {
+      if (!ui.mount || !label) return;
+      const branch = childOf(label, button.id);
+      if (!branch) return;
+      const old = profileFaces.get(slot);
+      if (old?.button === button.id && old.child === branch.id && old.color === color && old.radius === radius && (!old.remove.isMounted || old.remove.isMounted())) return;
+      clearProfileFace(slot);
+      const remove = ui.mount(
+        button.id,
+        switchFace({ width: "fill", height: "fill", radius, background: color }),
+        { before: "start" }
+      );
+      profileFaces.set(slot, { button: button.id, child: branch.id, color, radius, remove });
     }
     function profileButton(button) {
       const label = actionLabel(button), radius = original(button)?.topLeft || 8;
       paintButton(button, palette.accent, palette.onAccent, label);
-      if (!ui.mount || !label) return;
-      const branch = childOf(label, button.id);
-      if (!branch) return;
-      if (profileFace?.button === button.id && profileFace.child === branch.id && profileFace.color === palette.accent && (!profileFace.remove.isMounted || profileFace.remove.isMounted())) return;
-      clearProfileFace();
-      const remove = ui.mount(
-        button.id,
-        switchFace({ width: "fill", height: "fill", radius, background: palette.accent }),
-        { before: "start" }
-      );
-      profileFace = { button: button.id, child: branch.id, color: palette.accent, remove };
+      profileButtonFace("sheet", button, label, palette.accent, radius);
     }
     function paintProfile(pager, index) {
       if (recordLayouts) {
@@ -3236,15 +3247,21 @@
       }
       return box;
     }
-    function paintPanelSearch(anchor, box = searchBox(anchor)) {
+    function paintPanelSearch(anchor, box = searchBox(anchor), rail = null) {
       const clear = clearBacking();
       const nodes = descendants(box, 13, 72);
       const input = nodes.find((n) => kindOf(n) === "input" || n.accessibilityId === searchId || n.accessibilityId === "search.input");
       const outlined = input && input.id !== box.id ? outlinedSearch(input, box.id) : null;
       const fill = outlined && (input.accessibilityId === searchId || panelAncestor(input, expressionRoots) || input.accessibilityId === "expression.search") ? conversation.control : palette.row;
+      const surface = { ...roundBacking(22), background: fill, clip: true };
+      if (rail) {
+        const [left, top, right, bottom] = original(box)?.margin ?? [0, 0, 0, 0];
+        const belowTabs = original(rail)?.margin?.[3] ?? 0;
+        surface.margin = [left, Math.max(top, 8 - belowTabs), right, bottom];
+      }
       for (const node of nodes) {
         const kind = kindOf(node);
-        const shape = node.id === box.id ? { ...roundBacking(22), background: fill, clip: true } : clear;
+        const shape = node.id === box.id ? surface : clear;
         if (node.id === outlined?.overlay.id) suppressDecoration(node);
         else if (kind === "input" || node.id === input?.id || node.accessibilityId === "expression.search") {
           keepPaint(node.id, {
@@ -3399,7 +3416,7 @@
         panelFill(sheet, palette.sheet, true);
         ui.update(grip.id, { background: palette.handle, bg: 0 });
         paintPanelTabs(rail, null, void 0, "picker");
-        paintPanelSearch(field, field);
+        paintPanelSearch(field, field, rail);
         panelFill(grid, palette.sheet);
         const [viewport, fade] = children(grid);
         if (viewport) panelFill(viewport, palette.sheet);
@@ -3811,7 +3828,7 @@
       copyLayout: {
         type: "button",
         title: "\u8907\u88FD\u4ECB\u9762\u7D50\u69CB",
-        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.25", layouts: Object.fromEntries(layouts) }))
+        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.26", layouts: Object.fromEntries(layouts) }))
       }
     });
     recordLayouts = settings.inspect === true;
@@ -4028,7 +4045,9 @@
     }
     watchers.push(ui.onEvent("pageSelect", profilePage));
     watchers.push(ui.onEvent("pageSettle", (event = {}) => {
-      if (profileFace && !ui.node(profileFace.button)?.children.includes(profileFace.child)) clearProfileFace();
+      for (const [slot, face] of profileFaces) {
+        if (!ui.node(face.button)?.children.includes(face.child)) clearProfileFace(slot);
+      }
       profilePage(event);
       clearSurfaceTags();
       for (const id of categoryInsets.keys()) {
@@ -4197,7 +4216,7 @@
       tabOwners.clear();
       releasePaint();
       clearSurfaceTags(true);
-      clearProfileFace();
+      for (const slot of profileFaces.keys()) clearProfileFace(slot);
       for (const id of categoryInsets.keys()) restoreCategory(id);
       stopGuildWatch();
       removeSkins(true);
