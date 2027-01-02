@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_REVISION: c8eecb3cbae26821e64955221bbd0d8d1808d083
+  SOURCE_REVISION: 6c1857bec0547a03306d82cdb337466e2f7fbe86
 
 jobs:
   build:
