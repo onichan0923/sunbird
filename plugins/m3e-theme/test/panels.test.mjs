@@ -579,7 +579,7 @@ for (const named of [true, false]) {
 }
 
 test("personal profile keeps a custom palette and clears a separate edit backing", () => {
-  const { root, add, notify, styles, events } = createChat();
+  const { root, add, notify, styles, events, mounts } = createChat();
   const frame = add(root,"stack","you-frame-root",{gradient:true,gradientColors:[0xff1b3024,0xffbcfcd0]});
   const scroll = add(frame,"scroll","you-scroll");
   const column = add(scroll,"view");
@@ -597,6 +597,7 @@ test("personal profile keeps a custom palette and clears a separate edit backing
   add(gallery,"image");
   notify(pages);
   assert.equal(styles.get(edit.id).background,0xffbcfcd0);
+  assert.equal([...mounts].find(m => m.parent === edit.id).child.props.background, 0xffbcfcd0);
   assert.equal(styles.get(caption.id).color,0xff000000);
   assert.equal(styles.get(pencil.id).tint,0xff000000);
   assert.equal(styles.get(backdrop.id).background,0);
@@ -637,7 +638,7 @@ test("the deep expression rail and focused search keep one rounded surface throu
     return add(row, "view", "xp-tabs-control:segment:"+i, {horizontal:true, pressable:true});
   });
   const labels = tabs.map(t => add(add(t, "view"), "text"));
-  const box = add(body, "view", null, {horizontal:true});
+  const box = add(body, "view", null, {horizontal:true, margin:[6,0,6,2]});
   const wrapper = add(add(box, "view"), "view", null, {horizontal:true});
   const {input, clear, ring} = outlinedField(add, add(wrapper, "view", null, {horizontal:true}), "expression.search");
   add(add(body, "stack"), "view", "xp.grid");
@@ -647,6 +648,8 @@ test("the deep expression rail and focused search keep one rounded surface throu
   for (const dark of [true, false, true]) {
     onAppearance({dark});
     events.get("focus")({node:input.id, accessibilityId:input.accessibilityId});
+    redraw(box, {margin:[6,0,6,2]});
+    assert.equal(styles.get(box.id).margin.join(), "6,8,6,2");
     redraw(thumb, {opacity:1});
     redraw(ring, {opacity:1, worklet:1});
     redraw(tabs[1], {radius:6, background:0xff5865f2});
@@ -678,6 +681,7 @@ test("settings search suppresses the focus layer, preserving the clear target an
     redraw(ring, {opacity:1, focusBorderColor:0xff5865f2});
     redraw(frame, {borderWidth:1, radius:8});
     assert.equal(styles.get(frame.id).radius, 22);
+    assert.equal(styles.get(frame.id).margin, undefined);
     assert.equal(styles.get(frame.id).borderWidth, 0);
     assert.equal(styles.get(ring.id).opacity, 0);
     assert.equal(styles.get(ring.id).focusBorderColor, 0);
@@ -708,7 +712,7 @@ test("channel form matches the canvas above the scroll view without changing the
 });
 
 test("the personal shortcut fade is independent of the banner, edit button and centred profile tabs", () => {
-  const {root, add, notify, styles, onAppearance, redraw, events} = createChat();
+  const {root, add, notify, styles, onAppearance, redraw, events, mounts, unload} = createChat();
   const frame = add(root, "stack", "you-frame-root", stock);
   const scroll = add(frame, "scroll", "you-scroll", stock);
   const column = add(add(scroll, "stack"), "view");
@@ -742,9 +746,23 @@ test("the personal shortcut fade is independent of the banner, edit button and c
   add(holder, "view");
   add(frame, "view");
   notify(scroll);
+  const faces = () => [...mounts].filter(m => m.parent === edit.id);
+  assert.equal(faces()[0].child.props.background, 0xffefb3c5);
   events.get("pageSettle")({node:pager.id,payload:{index:2}});
   onAppearance({dark:false});
-  redraw(edit, {background:0xff5865f2, blur:{fallback:0xff5865f2}});
+  notify(scroll);
+  redraw(edit, {background:0xff5865f2, blur:{fallback:0xff5865f2}, worklet:1});
+  assert.equal(styles.get(edit.id).worklet, null);
+  assert.equal(faces().length, 1);
+  const face = faces()[0];
+  assert.equal(face.before, "start");
+  assert.equal(face.child.props.absolute, true);
+  assert.equal(face.child.props.width, "fill");
+  assert.equal(face.child.props.height, "fill");
+  assert.equal(face.child.props.radius, 22);
+  assert.equal(face.child.props.background, 0xff814d5f);
+  assert.equal(face.child.props.pointerEvents, "none");
+  assert.equal(face.child.props.accessibilityHidden, true);
   redraw(caption, {color:0xff000000});
   assert.equal(styles.get(edit.id).background, 0xff814d5f);
   assert.equal(styles.get(edit.id).blur.fallback, 0xff814d5f);
@@ -758,6 +776,8 @@ test("the personal shortcut fade is independent of the banner, edit button and c
   assert.equal(styles.get(labels[2].id).gravity, "center");
   assert.equal(styles.get(indicator.id).opacity, 0);
   for (const n of [banner, ...dots]) assert.equal(styles.has(n.id), false);
+  unload();
+  assert.equal(faces().length, 0);
 });
 
 test("other named tab bars use the same pill on press and pager changes", () => {
@@ -781,4 +801,57 @@ test("other named tab bars use the same pill on press and pager changes", () => 
     assert.equal(styles.get(tabs[2].id).background, 0xffefb3c5);
     assert.equal(styles.get(labels[2].id).color, 0xff4b2733);
   }
+});
+
+test("opening another profile does not replace the personal edit button face", () => {
+  const {root, add, notify, styles, mounts, onAppearance, unload} = createChat();
+  const own = add(root, "stack", "you-frame-root");
+  const edit = add(own, "view", null, {pressable:true, brandFill:true});
+  add(edit, "image");
+  add(edit, "text");
+  notify(own);
+
+  const sheet = add(root, "view", "profile-sheet");
+  const actions = add(sheet, "view", null, {horizontal:true});
+  const primary = add(actions, "view", null, {pressable:true, brandFill:true});
+  add(primary, "text");
+  for (let i=0; i<2; i++) add(add(actions, "view", null, {pressable:true}), "image");
+  const column = add(sheet, "view");
+  const strip = add(add(add(column, "view"), "stack"), "view");
+  const row = add(add(strip, "hscroll"), "view", null, {horizontal:true});
+  for (let i=0; i<2; i++) add(add(row, "view", null, {pressable:true}), "text");
+  add(row, "stack", null, {height:2});
+  const pages = add(add(column, "view"), "hscroll", "profile-tab-pages");
+  notify(pages);
+  onAppearance({dark:false});
+  for (const button of [edit, primary]) {
+    const faces = [...mounts].filter(m => m.parent === button.id);
+    assert.equal(faces.length, 1);
+    assert.equal(faces[0].child.props.background, 0xff814d5f);
+    assert.equal(styles.get(button.id).background, 0xff814d5f);
+  }
+  unload();
+  assert.equal(mounts.size, 0);
+});
+
+test("picker keeps larger native gaps and credits existing tab margins", () => {
+  const {root, add, notify, styles, originals} = createChat();
+  const sheet = add(root, "view", "xp-sheet", stock);
+  const frame = add(sheet, "view");
+  const grip = add(frame, "view", null, {horizontal:true, pressable:true, height:20});
+  add(grip, "view", null, {height:4});
+  add(frame, "stack", "xp-content");
+  const body = add(frame, "view");
+  const rail = add(body, "view", null, {margin:[0,0,0,3]});
+  const tabs = add(rail, "view");
+  for (let i=0; i<3; i++) add(add(tabs, "view", null, {pressable:true}), "text");
+  const box = add(body, "view", null, {horizontal:true, margin:[4,1,4,5]});
+  outlinedField(add, box, "expression.search");
+  add(body, "stack");
+  add(body, "view");
+  notify(sheet);
+  assert.equal(styles.get(box.id).margin.join(), "4,5,4,5");
+  originals.get(box.id).margin = [4,10,4,5];
+  notify(sheet);
+  assert.equal(styles.get(box.id).margin.join(), "4,10,4,5");
 });

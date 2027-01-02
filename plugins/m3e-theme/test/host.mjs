@@ -5,7 +5,7 @@ const theme = readFileSync(new URL("../src/theme.js", import.meta.url), "utf8");
 
 export function createChat() {
   const nodes = new Map(), originals = new Map(), styles = new Map();
-  const held = new Map();
+  const held = new Map(), mounts = new Set();
   function redraw(node, props) {
     const overrides = held.get(node.id);
     for (const key of Object.keys(props)) if (overrides && key in overrides) props[key] = overrides[key];
@@ -27,9 +27,13 @@ export function createChat() {
   const root = add(null, "stack"), list = add(root, "list");
   const ui = {
     androidControlSurfaces: true, androidUploadInsets: true,
-    mount(parent, child) {
+    mount(parent, child, options) {
+      const entry = {parent, child, before: options?.before};
+      mounts.add(entry);
       tags.set(parent, child.props.nativeID);
-      return () => tags.delete(parent);
+      const remove = () => { mounts.delete(entry); tags.delete(parent); };
+      remove.isMounted = () => mounts.has(entry);
+      return remove;
     },
     root: () => root.id,
     node: id => nodes.get(id),
@@ -68,5 +72,5 @@ export function createChat() {
   function notify(n) {
     for (const [match, fn] of watches) if (matches(n, match)) fn(n);
   }
-  return { root, held, redraw, box, header, author, add, notify, events, styles, unload, nodes, tags, originals, onAppearance, onSelected };
+  return { root, held, redraw, mounts, box, header, author, add, notify, events, styles, unload, nodes, tags, originals, onAppearance, onSelected };
 }
