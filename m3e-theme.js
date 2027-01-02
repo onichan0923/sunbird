@@ -1,5 +1,5 @@
 // @description Material 3 Expressive theme with Android system appearance and dynamic color.
-// @version 0.11.26
+// @version 0.11.27
 // @author onichan0923
 // @enabled false
 // @permissions hooks
@@ -138,9 +138,10 @@
     let draftInput = null;
     let hasDraft = false;
     let inferredSend = null;
-    let pickedMessage = null, editingMessage = null, editLayer = null, pendingDialog = 0;
+    let pickedMessage = null, editingMessage = null, pendingDialog = 0;
     const menuTargets = /* @__PURE__ */ new Map();
     let joinedBar = null, replyTarget = null;
+    let activeCancel = null, pressedRow = null, swipeGeneration = 0;
     const replyPaints = /* @__PURE__ */ new Map();
     let dialogWatch = null;
     const seenPanels = /* @__PURE__ */ new Map();
@@ -400,9 +401,8 @@
         ...contextBar && barRadii(0, 20)
       });
       if (contextBar) {
-        const entered = joinedBar?.cancel !== cancel.id;
         joinedBar = { bar: bar.id, cancel: cancel.id };
-        if (entered) refreshReplyRows();
+        if (activeCancel !== cancel.id) enterContext(cancel);
       }
       paintDock(bar);
       const cleared = /* @__PURE__ */ new Set();
@@ -2304,85 +2304,163 @@
         ui.update(text.children[1], { color: palette.muted });
       }
     }
-    function clearReplyPaint() {
+    function paintSwipe(host, content) {
+      if (!host || host.children.length < 2) return false;
+      const layers = children(host);
+      const field = layers.find((n) => kindOf(n) === "swipeFill");
+      if (!field) return false;
+      ui.update(field.id, { color: palette.accent });
+      let painted = false;
+      for (const layer of layers) {
+        if (layer.id === content?.id || kindOf(layer) !== "stack" || interactive(layer)) continue;
+        const parts = descendants(layer, 6, 24);
+        if (parts.some((n) => /^(?:message[.:]|embed:|attachment:)/.test(n.accessibilityId || "") || ["text", "markup", "input"].includes(kindOf(n)))) continue;
+        for (const part of parts) {
+          if (kindOf(part) === "image") {
+            const icon = (part.uri || "").split(/[?#]/)[0].split("/").pop();
+            if (icon === "ic_circle_fill") {
+              keepPaint(part.id, { tint: palette.onAccent });
+              painted = true;
+            } else if (["ic_swipe_reply", "ic_swipe_edit", "ic_mana_pencil", "ic_mana_undo"].includes(icon)) {
+              keepPaint(part.id, { tint: palette.accent });
+            }
+          } else if (shellNode(part)) {
+            const shape = original(part);
+            if ((shape?.brandFill || replyWash(shape?.fill)) && (shape.height >= 24 && shape.height <= 60 || shape.topLeft >= 12 && shape.topLeft <= 30)) {
+              ui.update(part.id, { background: palette.onAccent, bg: 0 });
+              painted = true;
+            }
+          }
+        }
+      }
+      return painted;
+    }
+    function liveBubble(id, entry) {
+      const box = ui.node(id), marker = ui.node(entry.marker);
+      return box && marker?.accessibilityId === entry.name && marker.list === entry.list && childOf(box, entry.row) && (box.id === marker.id || childOf(marker, box.id));
+    }
+    function startSwipe(event) {
+      if (activeCancel != null && !ui.node(activeCancel)) clearEditing();
+      const generation = ++swipeGeneration;
+      pressedRow = null;
+      if (!event.messageId) return;
+      const message = String(event.messageId);
+      for (const [id, entry] of bubbles) {
+        if (entry.list !== event.node || !entry.name.endsWith(":" + message) || !liveBubble(id, entry)) continue;
+        pressedRow = { message, time: Date.now() };
+        const paint = () => {
+          if (generation !== swipeGeneration || bubbles.get(id)?.name !== entry.name || !liveBubble(id, entry)) return true;
+          const row = ui.node(entry.row);
+          const ready = paintSwipe(row, childOf(ui.node(id), row.id));
+          if (ready) rememberLayout("reply-swipe", row, 8);
+          return ready;
+        };
+        if (!paint() && typeof phoenix.sleep === "function") {
+          const delays = [24, 48, 80, 160, 300];
+          const retry = (i) => phoenix.sleep(delays[i]).then(() => {
+            if (!paint() && i + 1 < delays.length) retry(i + 1);
+          });
+          retry(0);
+        }
+        break;
+      }
+    }
+    function clearReplyPaint(boxId) {
       for (const [id, entry] of replyPaints) {
+        if (boxId != null && entry.box !== boxId) continue;
+        entry.remove?.();
+        replyPaints.delete(id);
         const n = ui.node(id);
         if (!n || n.parent !== entry.parent || n.accessibilityId !== entry.aid) continue;
         const surface = original(n);
-        if (surface) ui.update(id, { background: surface.background ?? 0, bg: surface.bg ?? 0 });
+        if (surface) {
+          const restore = (color) => replyWash(color) || mentionColor(color) ? 0 : color ?? 0;
+          ui.update(id, { background: restore(surface.background), bg: restore(surface.bg) });
+        }
       }
-      replyPaints.clear();
     }
     function replyWash(color) {
       if (!(color >>> 24)) return false;
       const r = color >>> 16 & 255, g = color >>> 8 & 255, b = color & 255;
-      return b - g >= 12 && b > r + 5 && g <= r + 18 && (r < 110 || color >>> 24 < 150);
+      return b - g >= 12 && b > r + 5 && g <= r + 18 && (r < 110 || color >>> 24 < 150 || r > 200);
     }
     function paintReplyRow(row, box, message) {
       if (!row || !box) return;
-      const active = joinedBar && ui.node(joinedBar.cancel) && !editingMessage;
-      const selected = active && (!replyTarget || replyTarget === message);
-      const fills = [];
-      function inspect(node, decoration) {
+      const target = editingMessage || replyTarget;
+      const active = activeCancel != null && ui.node(activeCancel)?.accessibilityId === contextCancel;
+      const selected = active && (!target || target === message);
+      const fills = /* @__PURE__ */ new Map();
+      function inspect(node) {
         const shape = original(node);
-        if (!shape) return;
-        if (decoration && (kindOf(node) === "swipeFill" || (shape.brandFill || replyWash(shape.fill)) && (shape.height >= 24 && shape.height <= 60 || shape.topLeft >= 12 && shape.topLeft <= 30))) {
-          const props = kindOf(node) === "swipeFill" ? { color: palette.accent } : { background: palette.accent, bg: 0 };
-          ui.update(node.id, props);
-          for (const icon of descendants(node, 3, 8)) if (kindOf(icon) === "image") ui.update(icon.id, { tint: palette.onAccent });
-        } else if (selected && (replyWash(shape.background) || replyWash(shape.bg))) fills.push(node);
+        if (replyWash(shape?.background) || replyWash(shape?.bg)) fills.set(node.id, node);
       }
-      let branch = box;
-      while (branch && branch.id !== row.id) {
+      for (let branch = box; branch && branch.id !== row.id; branch = parent(branch)) {
         const host = parent(branch);
         if (!host) break;
-        inspect(host, false);
-        if (!original(host)?.horizontal || host.id === row.id) {
-          for (const layer of children(host)) {
-            if (layer.id === branch.id || !["stack", "swipeFill"].includes(kindOf(layer)) && (layer.children.length || interactive(layer))) continue;
-            const parts = descendants(layer, 4, 20);
-            if (parts.some((n) => /^(?:message[.:]|embed:|attachment:)/.test(n.accessibilityId || "") || ["text", "markup"].includes(kindOf(n)))) continue;
-            for (const n of parts) inspect(n, true);
-          }
+        if (host.id === row.id || !original(host)?.horizontal) paintSwipe(host, branch);
+        if (!selected) continue;
+        inspect(host);
+        if (original(host)?.horizontal && host.id !== row.id) continue;
+        for (const layer of children(host)) {
+          if (layer.id === branch.id) break;
+          if (shellNode(layer) && !layer.children.length && !interactive(layer)) inspect(layer);
         }
-        branch = host;
       }
-      for (const n of fills) {
-        replyPaints.set(n.id, { parent: n.parent, aid: n.accessibilityId });
-        ui.update(n.id, { background: conversation.body, bg: 0 });
+      if (!selected || !fills.size && !target) return;
+      const owner = bubbles.get(box.id);
+      if (!owner) return;
+      const plate = row.children.length ? ui.node(row.children[0]) : null;
+      if (plate && kindOf(plate) === "stack" && !plate.children.length && !interactive(plate) && plate.id !== childOf(box, row.id)?.id) fills.set(plate.id, plate);
+      if (row.accessibilityId === "message-row" && row.id !== box.id && !original(row)?.fill)
+        fills.set(row.id, row);
+      for (const n of fills.values()) {
+        const props = { background: 0, bg: 0 };
+        if (replyPaints.has(n.id)) {
+          ui.update(n.id, props);
+          continue;
+        }
+        const remove = ui.holdProps?.(n.id, props);
+        if (!remove) ui.update(n.id, props);
+        replyPaints.set(n.id, { box: box.id, parent: n.parent, aid: n.accessibilityId, remove });
       }
-      if (selected && (fills.length || replyTarget === message)) {
-        const owner = bubbles.get(box.id);
-        if (owner) owner.replyHighlighted = true;
-        ui.update(box.id, { background: palette.pressed });
-      }
+      owner.replyHighlighted = true;
+      ui.update(box.id, { background: palette.pressed });
     }
     function refreshReplyRows() {
+      const target = editingMessage || replyTarget;
       for (const [id, entry] of bubbles) {
-        const box = ui.node(id), marker = ui.node(entry.marker), row = ui.node(entry.row);
-        if (box && marker?.accessibilityId === entry.name && row && childOf(box, row.id))
-          paintReplyRow(row, box, entry.name.split(":")[1]);
+        const message = entry.name.split(":")[1];
+        if ((!target || target === message) && liveBubble(id, entry))
+          paintReplyRow(ui.node(entry.row), ui.node(id), message);
+      }
+    }
+    function enterContext(cancel) {
+      if (!editingMessage && pressedRow && Date.now() - pressedRow.time <= 4e3) {
+        if (replyTarget && replyTarget !== pressedRow.message) clearHighlight();
+        replyTarget = pressedRow.message;
+      }
+      pressedRow = null;
+      activeCancel = cancel.id;
+      refreshReplyRows();
+    }
+    function clearHighlight() {
+      clearReplyPaint();
+      for (const [id, entry] of bubbles) {
+        if (entry.replyHighlighted && liveBubble(id, entry)) ui.update(id, { background: entry.replyBase });
+        entry.replyHighlighted = false;
       }
     }
     function clearEditing() {
-      const restore = joinedBar && !editingMessage;
+      swipeGeneration++;
+      pressedRow = null;
       replyTarget = null;
-      clearReplyPaint();
-      if (editLayer) editLayer.remove();
-      editLayer = null;
+      activeCancel = null;
+      clearHighlight();
       editingMessage = null;
       if (joinedBar) {
         const bar = ui.node(joinedBar.bar);
         if (bar) ui.update(bar.id, { ...roundBacking(20), background: conversation.control });
         joinedBar = null;
-      }
-      if (restore) {
-        for (const [id, entry] of bubbles) {
-          if (entry.replyHighlighted && ui.node(entry.marker)?.accessibilityId === entry.name) {
-            ui.update(id, { background: entry.replyBase });
-            entry.replyHighlighted = false;
-          }
-        }
       }
     }
     function paintContextBar(cancel) {
@@ -2430,45 +2508,9 @@
         }
         styleComposer(input, cancel);
       });
-      paintEditedMessage(cancel);
+      enterContext(cancel);
     }
     const messageAnchors = ["content", "author", "avatar", "timestamp"];
-    function paintEditedMessage(cancel) {
-      if (!editingMessage || !ui.mount || !cancel) return;
-      for (const type of messageAnchors) {
-        const anchors = ui.find("message." + type + ":" + editingMessage);
-        for (const id of anchors) {
-          const anchor = ui.node(id);
-          if (!anchor || anchor.list == null) continue;
-          let row = anchor;
-          for (let i = 0; i < 14 && row && row.parent !== anchor.list; i++) row = parent(row);
-          if (!row || row.parent !== anchor.list) continue;
-          if (editLayer && editLayer.row === row.id && editLayer.anchor === anchor.id) return;
-          if (editLayer) editLayer.remove();
-          const removes = [];
-          const highlight = (host) => {
-            const layers = children(host);
-            let before = "start";
-            for (let i = 0; i + 1 < layers.length; i++) {
-              const n = layers[i];
-              const decoration = n.kind === "view" && !n.accessibilityId && !n.children.length && !pressable(n);
-              if (!decoration && !/^(?:message[.-])?(?:background|highlight)$/.test(n.accessibilityId || "")) break;
-              before = layers[i + 1].id;
-            }
-            removes.push(ui.mount(host.id, switchFace({ width: "fill", height: "fill", background: palette.pressed }), { before }));
-          };
-          if (row.id === anchor.id) highlight(row);
-          for (let host = parent(anchor), i = 0; row.id !== anchor.id && host && i < 14; host = parent(host), i++) {
-            if (shellNode(host) && (host.id === row.id || host.children.length > 1)) highlight(host);
-            if (host.id === row.id) break;
-          }
-          editLayer = { row: row.id, anchor: anchor.id, cancel: cancel.id, remove: () => {
-            for (const remove of removes) remove();
-          } };
-          return;
-        }
-      }
-    }
     function buttonLabel(button) {
       if (!shellNode(button) || !button.children.length) return null;
       let n = button;
@@ -2650,7 +2692,7 @@
         if (!host) break;
         for (const sibling of children(host)) {
           if (sibling.id === n.id) break;
-          if (shellNode(sibling) && !sibling.children.length && !interactive(sibling) && (!sibling.accessibilityId || /^(?:mention|highlight|backdrop)/i.test(sibling.accessibilityId))) read(sibling);
+          if (shellNode(sibling) && !sibling.children.length && !interactive(sibling) && (!sibling.accessibilityId || host.id === row.id && sibling.accessibilityId === "gutter" || /^(?:mention|highlight|backdrop)/i.test(sibling.accessibilityId))) read(sibling);
         }
       }
       restoreRowWash(previous, paints);
@@ -2735,6 +2777,7 @@
     }
     function releaseBubble(boxId) {
       const owner = bubbles.get(boxId);
+      if (owner?.replyHighlighted) clearReplyPaint(boxId);
       restoreContentInsets(owner?.insets);
       const active = rowBoxes.get(owner?.row);
       if (active === boxId) rowBoxes.delete(owner.row);
@@ -2860,6 +2903,8 @@
         if (oldBox !== box.id && owner.marker === marker.id) releaseBubble(oldBox);
       }
       const previous = bubbles.get(box.id);
+      if (previous?.replyHighlighted && (previous.name !== marker.accessibilityId || previous.row !== row.id))
+        clearReplyPaint(box.id);
       if (previous && previous.row !== row.id && rowBoxes.get(previous.row) === box.id) rowBoxes.delete(previous.row);
       const { paints, tint } = rowWash(box, row, previous?.paints);
       const replyBase = tint == null ? conversation.bubble : mix(conversation.bubble, tint, (tint >>> 24) / 255);
@@ -3706,7 +3751,6 @@
         paintCallRows(ui.node(node.list));
       }
       paintBubble(node, paintEmbeds(node));
-      if (editingMessage && node.accessibilityId === "message.content:" + editingMessage) forLive(contextCancel, paintEditedMessage);
     }
     function apply(choice) {
       selectedScheme = choice;
@@ -3716,10 +3760,7 @@
       activeDark = dark;
       releasePaint();
       removeSkins(true);
-      if (editLayer) {
-        editLayer.remove();
-        editLayer = null;
-      }
+      clearReplyPaint();
       palette = next;
       ui.setAccentPalette?.(palette.accent, palette.onAccent, palette.pressed);
       conversation = {
@@ -3828,7 +3869,7 @@
       copyLayout: {
         type: "button",
         title: "\u8907\u88FD\u4ECB\u9762\u7D50\u69CB",
-        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.26", layouts: Object.fromEntries(layouts) }))
+        onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.27", layouts: Object.fromEntries(layouts) }))
       }
     });
     recordLayouts = settings.inspect === true;
@@ -3977,10 +4018,11 @@
         paintProfile(pager);
       }
     }));
+    watchers.push(ui.onEvent("rowPressDown", startSwipe));
     watchers.push(ui.onEvent("rowSwipe", (e) => {
       if (!e.messageId) return;
       clearEditing();
-      replyTarget = e.messageId;
+      replyTarget = String(e.messageId);
       if (recordLayouts) for (const info of bubbles.values()) {
         if (info.name.endsWith(":" + replyTarget)) {
           rememberLayout("reply-swipe", ui.node(info.row), 8);
@@ -3990,7 +4032,7 @@
       forLive(contextCancel, styleContext);
     }));
     watchers.push(ui.onEvent("rowLongPress", (e) => {
-      pickedMessage = e.messageId || null;
+      pickedMessage = e.messageId || pressedRow?.message || null;
       if (recordLayouts && pickedMessage) {
         for (const info of bubbles.values()) {
           if (info.name.endsWith(":" + pickedMessage)) {
@@ -4033,7 +4075,7 @@
         awaitDialog();
       } else if (e.accessibilityId === contextCancel || sendNames.includes(e.accessibilityId) || e.node === inferredSend) {
         clearEditing();
-      } else if (editLayer && !ui.node(editLayer.cancel)) clearEditing();
+      } else if (activeCancel != null && !ui.node(activeCancel)) clearEditing();
     }));
     function profilePage(event) {
       refreshPanelPage(event);
@@ -4071,8 +4113,10 @@
     }));
     watchers.push(ui.onEvent("scrollSettle", (event) => {
       if (event.node === lastList) chatFooter(ui.node(lastList));
-      if (editingMessage) forLive(contextCancel, paintEditedMessage);
-      if (joinedBar && !ui.node(joinedBar.cancel)) clearEditing();
+      if (activeCancel != null) {
+        if (ui.node(activeCancel)) refreshReplyRows();
+        else clearEditing();
+      }
       const scrolled = ui.node(event.node);
       if (kindOf(scrolled) === "hscroll" && searchTabStrip(scrolled)) clearTabFades(scrolled);
       if (scrolled && ["scroll", "list"].includes(kindOf(scrolled))) {
@@ -4105,7 +4149,7 @@
         const candidate = ui.node(event.node);
         if (candidate && candidate.list == null && !menuAncestor(candidate) && (candidate.kind === "modal" || /^delete-message$|^alert-|^message\.(content|author|avatar|timestamp):/.test(name || ""))) maybeDialog(candidate);
       }
-      if (joinedBar && !ui.node(joinedBar.cancel)) clearEditing();
+      if (activeCancel != null && !ui.node(activeCancel)) clearEditing();
       if (name && (ownAnchors.includes(name) || name === profilePager || name === "social-tabs" || name === "create-thread" || name === "empty-chat" || name === "guild-sheet" || dmControls.includes(name) || inboxPages.includes(name) || inboxRows.includes(name) || name.startsWith("request-actions-"))) {
         const item = ui.node(event.node);
         if (item?.accessibilityId === name) for (const [match, visit] of extraSurfaces) {
