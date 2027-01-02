@@ -856,8 +856,8 @@ test("picker keeps larger native gaps and credits existing tab margins", () => {
   assert.equal(styles.get(box.id).margin.join(), "4,10,4,5");
 });
 
-function messageFixture() {
-  const chat = createChat();
+function messageFixture(options) {
+  const chat = createChat(options);
   const {add, box, notify, nodes, styles} = chat;
   const line = nodes.get(box.parent);
   const row = nodes.get(line.parent);
@@ -1009,4 +1009,78 @@ test("recycling a selected row releases both backing layers", () => {
   assert.equal(held.has(row.id), false);
   assert.equal(held.has(plate.id), false);
   assert.equal(styles.get(box.id).background, chat.normal);
+});
+
+test("a composer without a list event picks up a delayed swipe and clears the trailing wash", () => {
+  const chat = messageFixture({androidReplyPaint:true});
+  const {box, row, styles, pending, events, mounts, held, nodes, redraw, otherBox} = chat;
+  const cancel = openContext(chat, "reply");
+  assert.equal(styles.get(box.id).background, chat.normal);
+  const {disk, arrow, field} = addSwipe(chat);
+  const cover = nodes.get(row.children[2]);
+  const wash = nodes.get(cover.children[0]);
+  pending.shift()();
+  redraw(wash, {background:0x405865f2});
+  assert.equal(styles.get(wash.id).background, 0);
+  assert.equal(styles.get(box.id).background, 0xff49373e);
+  assert.equal(styles.get(otherBox.id).background, chat.normal);
+  const back = [...mounts].find(m => m.parent === row.id);
+  assert.equal(back.before, box.parent);
+  assert.equal(back.child.props.pointerEvents, "none");
+  assert.equal(back.child.props.absolute, true);
+  assert.equal(styles.get(field.id).color, 0xffefb3c5);
+  assert.equal(held.has(disk.id), false);
+  assert.equal(held.has(arrow.id), false);
+  events.get("press")({node:cancel.id,accessibilityId:cancel.accessibilityId});
+  assert.equal(mounts.has(back), false);
+  assert.equal(held.has(wash.id), false);
+  assert.equal(styles.get(box.id).background, chat.normal);
+});
+
+test("an edit can be identified by the original row paint alone", () => {
+  const chat = messageFixture();
+  const {box,row,originals,styles,notify,content,mounts,otherBox,onAppearance,unload} = chat;
+  originals.get(row.id).background = originals.get(row.id).fill = 0xff342945;
+  openContext(chat, "edit");
+  notify(content);
+  const faces = () => [...mounts].filter(m => m.parent === row.id);
+  assert.equal(faces().length, 1);
+  assert.equal(styles.get(row.id).background, 0);
+  assert.equal(styles.get(box.id).background, 0xff49373e);
+  assert.equal(styles.get(otherBox.id).background, chat.normal);
+  const dark = faces()[0].child.props.background;
+  onAppearance({dark:false});
+  assert.equal(faces().length, 1);
+  assert.equal(faces()[0].child.props.background !== dark, true);
+  unload();
+  assert.equal(faces().length, 0);
+});
+
+test("a long press menu remembers the unique action row after the gesture is removed", () => {
+  const chat = messageFixture();
+  const {row,add,root,events,box,styles,notify,otherBox} = chat;
+  addSwipe(chat);
+  const menu = add(root, "view", "message.actions.root");
+  notify(menu);
+  row.children.splice(2);
+  events.get("press")({node:0,accessibilityId:"message.actions.edit"});
+  openContext(chat, "edit");
+  assert.equal(styles.get(box.id).background, 0xff49373e);
+  assert.equal(styles.get(otherBox.id).background, chat.normal);
+});
+
+test("multiple candidate rows and a late callback after cancel never guess a target", () => {
+  const chat = messageFixture();
+  const {row,otherBox,nodes,pending,events,styles,mounts,box} = chat;
+  const other = nodes.get(nodes.get(otherBox.parent).parent);
+  addSwipe(chat);
+  addSwipe({...chat,row:other});
+  const cancel = openContext(chat, "reply");
+  assert.equal(styles.get(box.id).background, chat.normal);
+  assert.equal(styles.get(otherBox.id).background, chat.normal);
+  events.get("press")({node:cancel.id,accessibilityId:cancel.accessibilityId});
+  other.children.splice(1);
+  pending.shift()();
+  assert.equal(styles.get(box.id).background, chat.normal);
+  assert.equal([...mounts].some(m => m.parent === row.id || m.parent === other.id), false);
 });

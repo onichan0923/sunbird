@@ -90,7 +90,8 @@
   const menuTargets = new Map();
   let joinedBar = null, replyTarget = null;
   let activeCancel = null, pressedRow = null, swipeGeneration = 0;
-  const replyPaints = new Map();
+  const replyPaints = new Map(), replyFaces = new Map();
+  let contextGeneration = 0;
   let dialogWatch = null;
   const seenPanels = new Map();
   const layouts = new Map();
@@ -1626,6 +1627,12 @@
       }
       paintMenuGroups(node);
       rememberLayout("message-menu", node);
+      // A menu can open without a list event carrying a message ID.
+      const source = contextSource();
+      if (source) {
+        pickedMessage = source.message;
+        rememberLayout("selected-message", source.row, 10);
+      }
     } else {
       const root = menuAncestor(node);
       if (!root) return;
@@ -2376,6 +2383,9 @@
     const field = layers.find(n => kindOf(n) === "swipeFill");
     if (!field) return false;
     ui.update(field.id, { color: palette.accent });
+    // The native palette drops only the animated tint channel. A prop
+    // hold cannot win against the Android motion driver on the next frame.
+    if (ui.androidReplyPaint) return true;
     let painted = false;
     for (const layer of layers) {
       if (layer.id === content?.id || kindOf(layer) !== "stack" || interactive(layer)) continue;
@@ -2425,7 +2435,7 @@
         if (generation !== swipeGeneration || bubbles.get(id)?.name !== entry.name || !liveBubble(id, entry)) return true;
         const row = ui.node(entry.row);
         const ready = paintSwipe(row, childOf(ui.node(id), row.id));
-        if (ready) rememberLayout("reply-swipe", row, 8);
+        rememberLayout(ready ? "reply-swipe" : "reply-press", row, 8);
         return ready;
       };
       if (!paint() && typeof phoenix.sleep === "function") {
@@ -2440,6 +2450,11 @@
   }
 
   function clearReplyPaint(boxId) {
+    for (const [id, face] of replyFaces) {
+      if (boxId != null && id !== boxId) continue;
+      face.remove();
+      replyFaces.delete(id);
+    }
     for (const [id, entry] of replyPaints) {
       if (boxId != null && entry.box !== boxId) continue;
       entry.remove?.();
@@ -2461,11 +2476,45 @@
     return b - g >= 12 && b > r + 5 && g <= r + 18 && (r < 110 || (color >>> 24) < 150 || r > 200);
   }
 
+  function selectionLayers(row) {
+    const layers = children(row), at = layers.findIndex(n => kindOf(n) === "swipeFill");
+    const wash = [row], first = layers[0];
+    if (kindOf(first) === "stack" && !first.children.length && !interactive(first)) wash.push(first);
+    const cover = layers[at - 1];
+    if (at >= 2 && kindOf(cover) === "stack" && cover.children.length === 1 && !interactive(cover)) {
+      const leaf = ui.node(cover.children[0]);
+      if (kindOf(leaf) === "stack" && !leaf.children.length && !interactive(leaf)) wash.push(cover, leaf);
+    }
+    return { wash, swipe: at >= 0 };
+  }
+
+  // Virtual lists do not always send a usable row index. Only infer a
+  // target from a unique highlighted row or a unique live swipe affordance.
+  function contextSource() {
+    const painted = [], swipes = [];
+    for (const [box, entry] of bubbles) {
+      if (lastList != null && entry.list !== lastList) continue;
+      const row = ui.node(entry.row);
+      if (!row || row.accessibilityId !== "message-row") continue;
+      const { wash, swipe } = selectionLayers(row);
+      const highlighted = wash.some(n => {
+        const shape = original(n);
+        return replyWash(shape?.background) || replyWash(shape?.bg);
+      });
+      if ((!highlighted && !swipe) || !liveBubble(box, entry)) continue;
+      const item = { row, message: entry.name.split(":")[1] };
+      if (highlighted) painted.push(item);
+      if (swipe) swipes.push(item);
+    }
+    const matches = painted.length ? painted : swipes;
+    return matches.length === 1 ? matches[0] : null;
+  }
+
   function paintReplyRow(row, box, message) {
     if (!row || !box) return;
     const target = editingMessage || replyTarget;
     const active = activeCancel != null && ui.node(activeCancel)?.accessibilityId === contextCancel;
-    const selected = active && (!target || target === message);
+    const selected = active && target === message;
     const fills = new Map();
     function inspect(node) {
       const shape = original(node);
@@ -2484,16 +2533,25 @@
         if (shellNode(layer) && !layer.children.length && !interactive(layer)) inspect(layer);
       }
     }
-    if (!selected || (!fills.size && !target)) return;
-    const owner = bubbles.get(box.id);
-    if (!owner) return;
-    // The first, named stack is a full-row wash, even if the colour arrives
-    // later than the composer. Never mask the avatar or the swipe controls.
-    const plate = row.children.length ? ui.node(row.children[0]) : null;
-    if (plate && kindOf(plate) === "stack" && !plate.children.length && !interactive(plate) &&
-        plate.id !== childOf(box, row.id)?.id) fills.set(plate.id, plate);
-    if (row.accessibilityId === "message-row" && row.id !== box.id && !original(row)?.fill)
-      fills.set(row.id, row);
+    if (!selected) return;
+    const owner = bubbles.get(box.id), content = childOf(box, row.id);
+    if (!owner || !content) return;
+    rememberLayout("reply-highlight", row, 6);
+    if (row.accessibilityId === "message-row") {
+      for (const layer of selectionLayers(row).wash) {
+        if (layer.id !== content.id) fills.set(layer.id, layer);
+      }
+      // Insert above the gutter, immediately below the content (including
+      // the avatar). No layout, pointer or accessibility ownership.
+      const face = replyFaces.get(box.id);
+      if (ui.mount && (!face || face.parent !== row.id || face.before !== content.id ||
+          (face.remove.isMounted && !face.remove.isMounted()))) {
+        face?.remove();
+        const remove = ui.mount(row.id, switchFace({ width:"fill", height:"fill",
+          background:conversation.body }), { before:content.id });
+        replyFaces.set(box.id, { parent:row.id, before:content.id, remove });
+      }
+    }
     for (const n of fills.values()) {
       const props = { background: 0, bg: 0 };
       if (replyPaints.has(n.id)) {
@@ -2509,22 +2567,40 @@
   }
 
   function refreshReplyRows() {
+    if (!editingMessage && !replyTarget && activeCancel != null) replyTarget = contextSource()?.message || null;
     const target = editingMessage || replyTarget;
+    if (!target) return;
     for (const [id, entry] of bubbles) {
       const message = entry.name.split(":")[1];
-      if ((!target || target === message) && liveBubble(id, entry))
+      if (target === message && liveBubble(id, entry))
         paintReplyRow(ui.node(entry.row), ui.node(id), message);
     }
   }
 
   function enterContext(cancel) {
+    if (recordLayouts) layouts.set("reply-driver", ui.androidReplyPaint ? "native" : "props");
+    const token = ++contextGeneration;
     if (!editingMessage && pressedRow && Date.now() - pressedRow.time <= 4000) {
       if (replyTarget && replyTarget !== pressedRow.message) clearHighlight();
       replyTarget = pressedRow.message;
     }
     pressedRow = null;
     activeCancel = cancel.id;
-    refreshReplyRows();
+    const select = attempt => {
+      if (token !== contextGeneration || ui.node(cancel.id)?.accessibilityId !== contextCancel) return;
+      if (!editingMessage && !replyTarget) {
+        const source = contextSource();
+        if (source) {
+          replyTarget = source.message;
+          rememberLayout("reply-swipe", source.row, 8);
+        } else if (attempt < 3 && typeof phoenix.sleep === "function") {
+          phoenix.sleep([32, 96, 220][attempt]).then(() => select(attempt + 1));
+          return;
+        }
+      }
+      refreshReplyRows();
+    };
+    select(0);
   }
 
   function clearHighlight() {
@@ -2536,6 +2612,7 @@
   }
 
   function clearEditing() {
+    contextGeneration++;
     swipeGeneration++;
     pressedRow = null;
     replyTarget = null;
@@ -2589,6 +2666,7 @@
   }
 
   function styleContext(cancel) {
+    enterContext(cancel);
     const lane = paintContextBar(cancel);
     if (!lane) return;
     forLive("composer", input => {
@@ -2596,7 +2674,6 @@
       if (editingMessage) { draftInput = input.id; hasDraft = true; }
       styleComposer(input, cancel);
     });
-    enterContext(cancel);
   }
 
   const messageAnchors = ["content", "author", "avatar", "timestamp"];
@@ -4047,7 +4124,7 @@
     },
     copyLayout: {
       type: "button", title: "複製介面結構",
-      onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.27", layouts: Object.fromEntries(layouts) })),
+      onPress: () => phoenix.ui.copy(JSON.stringify({ version: "0.11.28", layouts: Object.fromEntries(layouts) })),
     },
   });
   recordLayouts = settings.inspect === true;
@@ -4190,16 +4267,17 @@
   }));
   watchers.push(ui.onEvent("rowPressDown", startSwipe));
   watchers.push(ui.onEvent("rowSwipe", e => {
-    if (!e.messageId) return;
+    const message = e.messageId || contextSource()?.message;
+    if (!message) return;
     clearEditing();
-    replyTarget = String(e.messageId);
+    replyTarget = String(message);
     if (recordLayouts) for (const info of bubbles.values()) {
       if (info.name.endsWith(":" + replyTarget)) { rememberLayout("reply-swipe", ui.node(info.row), 8); break; }
     }
     forLive(contextCancel, styleContext);
   }));
   watchers.push(ui.onEvent("rowLongPress", e => {
-    pickedMessage = e.messageId || pressedRow?.message || null;
+    pickedMessage = e.messageId || pressedRow?.message || contextSource()?.message || null;
     if (recordLayouts && pickedMessage) {
       for (const info of bubbles.values()) {
         if (info.name.endsWith(":" + pickedMessage)) {
@@ -4227,13 +4305,12 @@
     if (target==="guild.menu" || target==="guild-title") openingGuild(); else stopGuildWatch();
     if (target === "composer.attachments") openingPicker();
     else stopPickerWatch();
-    if (target === "message.actions.reply") {
+    if (target === "message.actions.reply" || target === "message.actions.edit") {
+      const message = e.messageId || pickedMessage || contextSource()?.message;
       clearEditing();
-      replyTarget = e.messageId || pickedMessage;
-      forLive(contextCancel, styleContext);
-    } else if (target === "message.actions.edit") {
-      clearEditing();
-      editingMessage = e.messageId || pickedMessage;
+      pickedMessage = null;
+      if (target === "message.actions.edit") editingMessage = message;
+      else replyTarget = message;
       forLive(contextCancel, styleContext);
     } else if (target === "message.actions.delete") {
       awaitDialog();
