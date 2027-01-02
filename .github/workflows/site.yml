@@ -1,8 +1,5 @@
 name: site
 on:
-  push:
-    branches: [main]
-    paths: ['web/**', 'plugins/**', 'crates/**', 'frida/**', 'Cargo.*', 'flake.*', 'nix/**', 'scripts/site.nu', 'scripts/sunbird-linux.sh', 'scripts/sunbird-macos.sh', '.github/workflows/site.yml']
   workflow_dispatch:
 permissions:
   contents: read
