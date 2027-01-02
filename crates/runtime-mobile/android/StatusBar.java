@@ -26,8 +26,10 @@ public final class StatusBar implements Application.ActivityLifecycleCallbacks, 
     private final IdentityHashMap<View, ControlSurfaces> controls = new IdentityHashMap<>();
     private int color;
     private boolean light;
+    private int accent, onAccent, pressed;
 
-    public static void set(Application app, boolean enabled, int color, boolean darkIcons) {
+    public static void set(Application app, boolean enabled, int color, boolean darkIcons,
+                           int accent, int onAccent, int pressed) {
         main.post(() -> {
             if (!enabled) {
                 if (owner != null) {
@@ -45,6 +47,12 @@ public final class StatusBar implements Application.ActivityLifecycleCallbacks, 
             }
             owner.color = color;
             owner.light = darkIcons;
+            owner.accent = accent;
+            owner.onAccent = onAccent;
+            owner.pressed = pressed;
+            for (ControlSurfaces paint : owner.controls.values()) {
+                if (paint != null) paint.setPalette(accent, onAccent, pressed);
+            }
             for (Strip strip : owner.strips.values()) strip.update(color, darkIcons);
             if (Build.VERSION.SDK_INT >= 29) {
                 for (View root : WindowInspector.getGlobalWindowViews()) {
@@ -110,7 +118,9 @@ public final class StatusBar implements Application.ActivityLifecycleCallbacks, 
 
     public void onViewAttachedToWindow(View root) {
         if (owner != this || controls.get(root) != null) return;
-        controls.put(root, new ControlSurfaces(root));
+        ControlSurfaces paint = new ControlSurfaces(root);
+        paint.setPalette(accent, onAccent, pressed);
+        controls.put(root, paint);
         root.getViewTreeObserver().addOnWindowFocusChangeListener(this);
         root.postInvalidateOnAnimation();
     }

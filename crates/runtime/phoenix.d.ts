@@ -2053,6 +2053,9 @@ declare namespace Phoenix {
     readonly androidControlSurfaces?: boolean;
     /// The Android renderer can inset a tagged chat upload after layout.
     readonly androidUploadInsets?: boolean;
+    /// Native image tint and per-frame reply surface support on Android.
+    readonly androidReplyPaint?: boolean;
+    readonly androidReplySurfaces?: boolean;
     /// In the chat header, left of search. On Desktop Phoenix, in the channel toolbar after the
     /// member list button (where Discord shows one) or, on Windows x64, after a DM's last button,
     /// with `label` as its tooltip and `icon` mapped to Mana's icon of that name

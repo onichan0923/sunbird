@@ -31,7 +31,16 @@ const APPLICATION: jvm::Class = class!(android::app::Application);
 const LOADER: jvm::Class = class!(java::lang::ClassLoader);
 const BUFFER: jvm::Class = class!(java::nio::ByteBuffer);
 const DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/classes.dex"));
-static OWNERS: Mutex<Vec<(String, u32, bool)>> = Mutex::new(Vec::new());
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Chrome {
+   color: u32,
+   dark: bool,
+   accent: u32,
+   on_accent: u32,
+   pressed: u32,
+}
+
+static OWNERS: Mutex<Vec<(String, Chrome)>> = Mutex::new(Vec::new());
 
 struct GlobalClass(NonNull<jni_sys::_jobject>);
 // SAFETY: this is one process-lifetime global JNI class reference.
@@ -117,13 +126,24 @@ unsafe fn helper(env: *mut JNIEnv, app: jobject) -> Option<jclass> {
 }
 
 pub fn set(owner: &str, requested: Option<(u32, bool)>) {
+   // A status-only plugin cannot opt a different plugin into message styling.
+   let requested = requested.map(|(color, dark)| {
+      let palette = crate::patches::palette_for(owner);
+      Chrome {
+         color,
+         dark,
+         accent: palette.map_or(0, |p| p.primary),
+         on_accent: palette.map_or(0, |p| p.on_primary),
+         pressed: palette.map_or(0, |p| p.container),
+      }
+   });
    let mut owners = OWNERS.lock().unwrap_or_else(PoisonError::into_inner);
-   let before = owners.last().map(|(_, color, dark)| (*color, *dark));
-   owners.retain(|(name, ..)| name != owner);
-   if let Some((color, dark)) = requested {
-      owners.push((owner.to_owned(), color, dark));
+   let before = owners.last().map(|(_, chrome)| *chrome);
+   owners.retain(|(name, _)| name != owner);
+   if let Some(chrome) = requested {
+      owners.push((owner.to_owned(), chrome));
    }
-   let next = owners.last().map(|(_, color, dark)| (*color, *dark));
+   let next = owners.last().map(|(_, chrome)| *chrome);
    if before == next {
       return;
    }
@@ -142,17 +162,18 @@ pub fn set(owner: &str, requested: Option<(u32, bool)>) {
             env,
             class,
             c"set",
-            signature!((APPLICATION, boolean, int, boolean) -> void),
+            signature!((APPLICATION, boolean, int, boolean, int, int, int) -> void),
          )
          .ok()?;
-         let (color, dark) = next.unwrap_or_default();
+         let chrome = next.unwrap_or_default();
          let args = [
             jvalue { l: app },
             jvalue { z: next.is_some() },
-            jvalue {
-               i: color.cast_signed(),
-            },
-            jvalue { z: dark },
+            jvalue { i: chrome.color.cast_signed() },
+            jvalue { z: chrome.dark },
+            jvalue { i: chrome.accent.cast_signed() },
+            jvalue { i: chrome.on_accent.cast_signed() },
+            jvalue { i: chrome.pressed.cast_signed() },
          ];
          jni!(env, CallStaticVoidMethodA, class, set, args.as_ptr());
          (!jvm::clear_exception(env)).then_some(())

@@ -903,6 +903,11 @@ pub fn system_font_root(owner: &str, id: i32) {
    }
 }
 
+#[cfg(target_os = "android")]
+pub fn palette_for(owner: &str) -> Option<phoenix_ui_mobile::accent::Palette> {
+   patches().accents.palette_for(owner)
+}
+
 pub fn set_accents(owner: &str, palette: phoenix_ui_mobile::accent::Palette) {
    ACTIVE.store(true, Ordering::Release);
    if patches().accents.set(owner, Some(palette)) {

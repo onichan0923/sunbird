@@ -1,7 +1,12 @@
 package dev.sunbird.appearance;
 
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -13,6 +18,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
+import android.widget.ImageView;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -31,6 +37,8 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
         this.root = root;
         int key = root.getResources().getIdentifier("wasm_native_id", "id", root.getContext().getPackageName());
         tagKey = key != 0 ? key : root.getResources().getIdentifier("wasm_native_id", "id", "com.discord");
+        imageKey = root.getResources().getIdentifier("wasm_image_uri", "id", root.getContext().getPackageName());
+        if (imageKey == 0) imageKey = root.getResources().getIdentifier("wasm_image_uri", "id", "com.discord");
         if (tagKey != 0) {
             root.getViewTreeObserver().addOnGlobalLayoutListener(this);
             root.getViewTreeObserver().addOnPreDrawListener(this);
@@ -40,6 +48,7 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
     public void onGlobalLayout() { dirty = true; }
 
     private void collect(View node, IdentityHashMap<ViewGroup, String> marks) {
+        if (accent != 0 && swipeField(node)) collectSwipe(node);
         Object id = node.getTag(tagKey);
         if (id instanceof String && ((String) id).startsWith("sunbird.m3e/") && node.getParent() instanceof ViewGroup) {
             marks.put((ViewGroup) node.getParent(), ((String) id).substring("sunbird.m3e/".length()));
@@ -53,7 +62,22 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
 
     private void reconcile() {
         IdentityHashMap<ViewGroup, String> marks = new IdentityHashMap<>();
+        for (SwipeIcon icon : icons.values()) icon.live = false;
+        for (Wash wash : washes.values()) wash.live = false;
         collect(root, marks);
+        for (Map.Entry<ViewGroup, String> entry : marks.entrySet()) {
+            if (accent != 0 && entry.getValue().startsWith("message/")) message(entry.getKey(), entry.getValue());
+        }
+        Iterator<SwipeIcon> iconIt = icons.values().iterator();
+        while (iconIt.hasNext()) {
+            SwipeIcon icon = iconIt.next();
+            if (!icon.live) { icon.restore(); iconIt.remove(); }
+        }
+        Iterator<Wash> washIt = washes.values().iterator();
+        while (washIt.hasNext()) {
+            Wash wash = washIt.next();
+            if (!wash.live) { wash.restore(); washIt.remove(); }
+        }
         Iterator<Map.Entry<ViewGroup, UploadInset>> media = uploads.entrySet().iterator();
         while (media.hasNext()) {
             Map.Entry<ViewGroup, UploadInset> entry = media.next();
@@ -74,7 +98,7 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
         }
         for (Map.Entry<ViewGroup, String> mark : marks.entrySet()) {
             String spec = mark.getValue();
-            if (spec.equals("seam") || spec.equals("seam-actions")) continue;
+            if (spec.startsWith("message/") || spec.equals("seam") || spec.equals("seam-actions")) continue;
             ViewGroup host = mark.getKey();
             if (spec.equals("upload")) {
                 UploadInset inset = uploads.get(host);
@@ -117,6 +141,8 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
 
     public boolean onPreDraw() {
         if (dirty) { dirty = false; reconcile(); }
+        for (SwipeIcon icon : icons.values()) icon.position();
+        for (Wash wash : washes.values()) wash.position(accent, pressed);
         for (Surface surface : live.values()) surface.position();
         return true;
     }
@@ -131,6 +157,217 @@ final class ControlSurfaces implements ViewTreeObserver.OnGlobalLayoutListener, 
         live.clear();
         for (UploadInset inset : uploads.values()) inset.restore();
         uploads.clear();
+        for (SwipeIcon icon : icons.values()) icon.restore();
+        icons.clear();
+        for (Wash wash : washes.values()) wash.restore();
+        washes.clear();
+    }
+
+    // SwipeFill owns a path, while the circle and glyph live in a separate
+    // sibling. Android applies image tint in the frame callback, after the
+    // prop batch. Explicit image filters take precedence over that tint.
+    private final IdentityHashMap<ImageView, SwipeIcon> icons = new IdentityHashMap<>();
+    private final IdentityHashMap<View, Wash> washes = new IdentityHashMap<>();
+    private final IdentityHashMap<Class<?>, Boolean> fieldTypes = new IdentityHashMap<>();
+    private int accent, onAccent, pressed, imageKey;
+
+    void setPalette(int accent, int onAccent, int pressed) {
+        if (this.accent == accent && this.onAccent == onAccent && this.pressed == pressed) return;
+        this.accent = accent;
+        this.onAccent = onAccent;
+        this.pressed = pressed;
+        dirty = true;
+        root.invalidate();
+    }
+
+    private boolean swipeField(View v) {
+        // The class name is obfuscated. Only this Phoenix leaf has both
+        // setters. Cache the capability, never access private host fields.
+        Class<?> type = v.getClass();
+        if (type.getSuperclass() != View.class || !type.getName().startsWith("com.discord.nativeapp.leyline.")) return false;
+        Boolean known = fieldTypes.get(type);
+        if (known != null) return known;
+        try {
+            type.getMethod("setShape", java.util.List.class);
+            type.getMethod("setColor", int.class);
+            fieldTypes.put(type, true);
+            return true;
+        } catch (ReflectiveOperationException | SecurityException ignored) {
+            fieldTypes.put(type, false);
+            return false;
+        }
+    }
+
+    private void collectSwipe(View field) {
+        if (!(field.getParent() instanceof ViewGroup)) return;
+        ViewGroup row = (ViewGroup) field.getParent();
+        int at = row.indexOfChild(field);
+        if (at < 0 || at + 1 >= row.getChildCount()) return;
+        View branch = row.getChildAt(at + 1);
+        // With a custom icon pack all four URIs can be anonymous. 360208
+        // nests both circles together and places both glyphs after them.
+        ViewGroup actions = onlyGroup(branch);
+        if (actions != null && actions.getChildCount() == 3) {
+            ViewGroup pair = onlyGroup(actions.getChildAt(0));
+            if (pair != null && pair.getChildCount() == 2 &&
+                    pair.getChildAt(0) instanceof ImageView && pair.getChildAt(1) instanceof ImageView &&
+                    actions.getChildAt(1) instanceof ImageView && actions.getChildAt(2) instanceof ImageView) {
+                for (int i = 0; i < 2; i++) {
+                    trackIcon((ImageView) pair.getChildAt(i), onAccent);
+                    trackIcon((ImageView) actions.getChildAt(i + 1), accent);
+                }
+                return;
+            }
+        }
+        collectIcons(branch, 0);
+    }
+
+    private static ViewGroup onlyGroup(View v) {
+        if (!(v instanceof ViewGroup)) return null;
+        ViewGroup g = (ViewGroup) v;
+        if (g.getChildCount() != 1 || !(g.getChildAt(0) instanceof ViewGroup)) return null;
+        return (ViewGroup) g.getChildAt(0);
+    }
+
+    private void trackIcon(ImageView view, int color) {
+        SwipeIcon icon = icons.get(view);
+        if (icon == null || icon.color != color) {
+            if (icon != null) icon.restore();
+            icons.put(view, icon = new SwipeIcon(view, color));
+        }
+        icon.live = true;
+    }
+
+    private void collectIcons(View part, int depth) {
+        if (part instanceof ImageView) {
+            ImageView view = (ImageView) part;
+            Object resource = imageKey == 0 ? null : view.getTag(imageKey);
+            String uri = resource instanceof String ? (String) resource : "";
+            boolean disk;
+            if (uri.contains("ic_circle_fill")) disk = true;
+            else if (uri.contains("ic_swipe_reply") || uri.contains("ic_mana_pencil") ||
+                    uri.contains("ic_mana_undo") || uri.contains("ic_swipe_edit")) disk = false;
+            else {
+                // Icon packs can replace the resource URI. Phoenix lays out
+                // the backing at 40dp and its glyph at 32dp or less.
+                float density = view.getResources().getDisplayMetrics().density;
+                float side = Math.max(view.getWidth(), view.getHeight()) / density;
+                if (side < 10 || side > 44) return;
+                disk = side >= 37;
+            }
+            trackIcon(view, disk ? onAccent : accent);
+        } else if (part instanceof ViewGroup && depth < 6) {
+            ViewGroup group = (ViewGroup) part;
+            if (group.getChildCount() > 6) return;
+            for (int i = 0; i < group.getChildCount(); i++) collectIcons(group.getChildAt(i), depth + 1);
+        }
+    }
+
+    private static final class SwipeIcon {
+        final ImageView image;
+        final int color;
+        final ColorFilter filter;
+        ColorFilter original;
+        boolean live;
+        SwipeIcon(ImageView image, int color) {
+            this.image = image;
+            this.color = color;
+            filter = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+        }
+        void position() {
+            if (image.getColorFilter() != filter) {
+                original = image.getColorFilter();
+                image.setColorFilter(filter);
+            }
+        }
+        void restore() {
+            if (image.getColorFilter() == filter) image.setColorFilter(original);
+        }
+    }
+
+    // The plugin marks only the bubble's column, never its avatar or media.
+    // A late background replacement can outlive the selection callback.
+    private static final class Wash {
+        final View view;
+        Drawable drawable;
+        ColorFilter original, applied;
+        int color, normal;
+        boolean live, selected, bubble;
+        Wash(View view) { this.view = view; }
+
+        boolean violet(Drawable d) {
+            int c;
+            if (d instanceof ColorDrawable) c = ((ColorDrawable) d).getColor();
+            else if (d instanceof GradientDrawable && ((GradientDrawable) d).getColor() != null)
+                c = ((GradientDrawable) d).getColor().getDefaultColor();
+            else return false;
+            return c != normal && Color.alpha(c) > 0 && Color.blue(c) - Color.red(c) > 5 &&
+                    Color.blue(c) - Color.green(c) >= 12 && Color.green(c) <= Color.red(c) + 18;
+        }
+
+        void position(int accent, int pressed) {
+            Drawable next = view.getBackground();
+            if (drawable != next) restore();
+            if (!(next instanceof ColorDrawable || next instanceof GradientDrawable) ||
+                    (!selected && !violet(next))) {
+                if (drawable != null) restore();
+                return;
+            }
+            int tint = bubble ? pressed : accent;
+            if (drawable == next && color == tint && next.getColorFilter() == applied) return;
+            restore();
+            drawable = next;
+            color = tint;
+            original = next.getColorFilter();
+            applied = new PorterDuffColorFilter(tint, PorterDuff.Mode.SRC_IN);
+            next.setColorFilter(applied);
+        }
+
+        void restore() {
+            if (drawable != null && drawable.getColorFilter() == applied) drawable.setColorFilter(original);
+            drawable = null;
+        }
+    }
+
+    private Wash trackWash(View view, boolean bubble, boolean selected) {
+        Wash wash = washes.get(view);
+        if (wash == null) washes.put(view, wash = new Wash(view));
+        wash.live = true;
+        wash.bubble = bubble;
+        wash.selected = selected;
+        return wash;
+    }
+
+    private void message(ViewGroup bubble, String spec) {
+        int levels, normal;
+        String[] fields = spec.split("/");
+        if (fields.length != 4) return;
+        try {
+            levels = Integer.parseInt(fields[2]);
+            normal = (int) Long.parseLong(fields[3], 16);
+        } catch (NumberFormatException ignored) { return; }
+        if (levels < 1 || levels > 10) return;
+        // The user's own Monet palette may itself be purple.
+        trackWash(bubble, true, "selected".equals(fields[1])).normal = normal;
+        View child = bubble;
+        for (int i = 0; i < levels && child.getParent() instanceof ViewGroup; i++) {
+            ViewGroup parent = (ViewGroup) child.getParent();
+            trackWash(parent, false, false);
+            if (i == levels - 1) {
+                for (int n = 0; n < parent.getChildCount(); n++) {
+                    View layer = parent.getChildAt(n);
+                    if (layer == child || !(layer instanceof ViewGroup)) continue;
+                    ViewGroup stack = (ViewGroup) layer;
+                    if (stack.getChildCount() == 0) trackWash(stack, false, false);
+                    else if (stack.getChildCount() == 1 && stack.getChildAt(0) instanceof ViewGroup &&
+                            ((ViewGroup) stack.getChildAt(0)).getChildCount() == 0) {
+                        trackWash(stack, false, false);
+                        trackWash(stack.getChildAt(0), false, false);
+                    }
+                }
+            }
+            child = parent;
+        }
     }
 
     /** Present the stock preview as one unit; Android also maps touches through this transform. */

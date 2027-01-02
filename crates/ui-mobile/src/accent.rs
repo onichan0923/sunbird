@@ -490,6 +490,11 @@ fn replacement(
 }
 
 impl Accents {
+   #[must_use]
+   pub fn palette_for(&self, owner: &str) -> Option<Palette> {
+      self.owners.iter().find(|(name, _)| name == owner).map(|(_, p)| *p)
+   }
+
    pub fn enable_system_font(&mut self, owner: &str) -> bool {
       let first = self.font_owners.is_empty();
       self.font_owners.insert(owner.to_owned()) && first
@@ -556,7 +561,7 @@ impl Accents {
          if default_family {
             props.push((Prop::FONT_FAMILY, Value::Null));
          }
-         let missing_tint = self.track_tint(mirror, *id, props);
+         let missing_paint = self.track_swipe_paint(mirror, *id, props);
          let font = global_font || uses_system_font(mirror, *id, &self.font_roots);
          let family_changed = !default_family
             && (font || palette.is_some_and(|p| p.system_links))
@@ -595,7 +600,7 @@ impl Accents {
          if family_changed && let Some(saved) = self.originals.get_mut(id) {
             changed |= refresh_inherited_runs(saved, props, mirror, *id, palette, font);
          }
-         if (default_family || missing_tint) && props.last().is_some_and(|(_, v)| *v == Value::Null) {
+         if (default_family || missing_paint) && props.last().is_some_and(|(_, v)| *v == Value::Null) {
             props.pop();
          }
       }
@@ -624,15 +629,23 @@ impl Accents {
       changed
    }
 
-   // Some swipe images receive tint solely through a worklet. Keep the
-   // absent prop as well, so unload can restore both together.
-   fn track_tint(&self, mirror: &Mirror, id: i32, props: &mut crate::Props) -> bool {
-      if !replies::needs_tint(mirror, id, props)
-         || self.originals.get(&id).is_some_and(|v| v.iter().any(|p| p.key == Prop::TINT))
-      {
+   // A field may start with the native default, and the images may
+   // receive tint only through a worklet. Retain absence for unload.
+   fn track_swipe_paint(&self, mirror: &Mirror, id: i32, props: &mut crate::Props) -> bool {
+      let key = if mirror.kind(id) == Some(&crate::ViewKind::SwipeFill) {
+         if crate::get_prop(props, Prop::COLOR).is_some() {
+            return false;
+         }
+         Prop::COLOR
+      } else if replies::needs_tint(mirror, id, props) {
+         Prop::TINT
+      } else {
+         return false;
+      };
+      if self.originals.get(&id).is_some_and(|v| v.iter().any(|p| p.key == key)) {
          return false;
       }
-      props.push((Prop::TINT, Value::Null));
+      props.push((key, Value::Null));
       true
    }
 
@@ -1247,6 +1260,29 @@ mod tests {
       assert_eq!(get(&restore, 14, key), Some(&program));
       assert_eq!(get(&restore, 14, Prop::TINT), Some(&color(0xFF58_65F2)));
       assert_eq!(get(&restore, 15, Prop::TINT), Some(&Value::Null));
+   }
+
+   #[test]
+   fn swipe_field_uses_primary_even_when_the_original_paint_is_neutral() {
+      let (mut m, mut a) = (Mirror::default(), Accents::default());
+      let field = |c| vec![(Prop::COLOR, color(c))];
+      a.set("m3e", Some(DARK));
+      let first = send(&mut m, &mut a, vec![
+         create(7, ViewKind::SwipeFill, field(0xFF19_171D)),
+         create(8, ViewKind::View, field(0xFF19_171D)),
+         create(9, ViewKind::SwipeFill, vec![]),
+      ]);
+      assert_eq!(get(&first, 7, Prop::COLOR), Some(&color(DARK.primary)));
+      assert_eq!(get(&first, 8, Prop::COLOR), Some(&color(0xFF19_171D)));
+      assert_eq!(get(&first, 9, Prop::COLOR), Some(&color(DARK.primary)));
+      let changed = send(&mut m, &mut a, vec![Op::Update { id: 7, props: field(0xFF24_2424) }]);
+      assert_eq!(get(&changed, 7, Prop::COLOR), Some(&color(DARK.primary)));
+      a.set("m3e", Some(PINK));
+      assert_eq!(get(&a.refresh(&m), 7, Prop::COLOR), Some(&color(PINK.primary)));
+      a.set("m3e", None);
+      let restore = a.refresh(&m);
+      assert_eq!(get(&restore, 7, Prop::COLOR), Some(&color(0xFF24_2424)));
+      assert_eq!(get(&restore, 9, Prop::COLOR), Some(&Value::Null));
    }
 
    #[test]

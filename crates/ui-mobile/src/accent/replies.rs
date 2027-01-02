@@ -22,11 +22,8 @@ fn disk(mirror: &Mirror, id: i32) -> Option<bool> {
    let mut branch = id;
    for _ in 0..6 {
       let parent = mirror.parent(branch)?;
-      if mirror.accessibility_id(parent) == Some("message-row") {
-         let nodes = mirror.kids(parent);
-         let at = nodes
-            .iter()
-            .position(|&n| mirror.kind(n) == Some(&ViewKind::SwipeFill))?;
+      let nodes = mirror.kids(parent);
+      if let Some(at) = nodes.iter().position(|&n| mirror.kind(n) == Some(&ViewKind::SwipeFill)) {
          if nodes.get(at + 1) != Some(&branch) {
             return None;
          }
@@ -131,6 +128,9 @@ fn wash(key: Prop, v: &Value) -> bool {
 }
 
 pub(super) fn candidate(mirror: &Mirror, id: i32, key: Prop, v: &Value) -> bool {
+   if key == Prop::COLOR && mirror.kind(id) == Some(&ViewKind::SwipeFill) {
+      return true;
+   }
    if key == WORKLET {
       return match mirror.kind(id) {
          Some(ViewKind::Image) => color_program(v, IMAGE_TINT),
@@ -145,6 +145,9 @@ pub(super) fn candidate(mirror: &Mirror, id: i32, key: Prop, v: &Value) -> bool 
 }
 
 pub(super) fn replacement(m: &Mirror, id: i32, key: Prop, v: &Value, p: Palette) -> Option<Value> {
+   if key == Prop::COLOR && m.kind(id) == Some(&ViewKind::SwipeFill) {
+      return Some(Value::I64(i64::from(p.primary)));
+   }
    if key == WORKLET {
       let Value::Words(w) = v else { return None };
       let channel = if disk(m, id).is_some() {
